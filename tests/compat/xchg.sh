@@ -269,7 +269,7 @@ csrf() { curl -s -b "$1" "$WEB$2" | grep -oE 'name="csrf" (value|content)="[0-9a
 run curl -s "$WEB/deep"; assert_contains "$OUT" "Как устроен aixchange"; assert_contains "$OUT" "Дорожная карта"; ok "страница «для тех, кто любит погружаться»"
 run curl -s "$WEB/"; assert_contains "$OUT" 'href="/deep"'; ok "ссылка на неё с главной"
 run curl -s -o /dev/null -w '%{http_code}' "$WEB/h/work"; assert_eq "$OUT" 303 "без входа — редирект на /login"
-run curl -s "$WEB/"; assert_contains "$OUT" "greevex/aixchange-plugin"; assert_contains "$OUT" "я в танке"; assert_contains "$OUT" "Открытый код"; assert_not_contains "$OUT" "₽"; assert_contains "$OUT" 'href="/dev"'
+run curl -s "$WEB/"; assert_contains "$OUT" "greevex/aixchange-plugin"; assert_contains "$OUT" "я в танке"; assert_contains "$OUT" "Открытый код"; assert_contains "$OUT" 'href="https://github.com/greevex/aixchange"'; assert_not_contains "$OUT" "₽"; assert_contains "$OUT" 'href="/dev"'
 run curl -s "$WEB/dev"; assert_contains "$OUT" "axc inbox"; assert_contains "$OUT" "remote: xchg:"
 run curl -s -o /dev/null -w '%{http_code}' "$WEB/pricing"; assert_eq "$OUT" 404 "страницы цен нет"
 run curl -s "$WEB/simple"; assert_contains "$OUT" "Подключись к aixchange"; assert_contains "$OUT" "инженерно"
