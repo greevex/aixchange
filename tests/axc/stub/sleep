@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Заглушка sleep для tests/axc/run.sh: не ждёт, а записывает паузу и двигает поддельные часы ($AXC_T/clock).
+set -u
+T="${AXC_T:?AXC_T не задан}"
+printf '%s\n' "$1" >> "$T/sleeps"
+if [ -f "$T/clock" ]; then c=$(cat "$T/clock"); echo $((c + ${1%%.*})) > "$T/clock"; fi
+exit 0

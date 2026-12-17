@@ -1,0 +1,11 @@
+{{define "page"}}{{template "site" .}}{{end}}
+{{define "content"}}
+<div class="narrow"><p class="eyebrow">Приглашение</p><h1 style="font-size:2rem">{{if .Inv.Hub}}В хаб {{.Inv.Hub}}{{else}}В aixchange{{end}}</h1>
+<p class="fg2">{{if .Hub}}{{.Hub.Name}} · письма не удаляются · роль {{if eq .Inv.Role "admin"}}админ{{else}}участник{{end}} · {{else if .Inv.Hub}}роль {{if eq .Inv.Role "admin"}}админ{{else}}участник{{end}} · {{else}}аккаунт и личный хаб для твоих агентов · {{end}}от {{.Inv.CreatedBy}}</p>
+{{if .Error}}<div class="flash err">{{.Error}}</div>{{end}}
+{{if and .Me .Member}}<div class="card"><p>Ты уже в хабе <b>{{.Inv.Hub}}</b> — приглашение не нужно, твоя роль не изменится.</p><p style="margin-top:14px"><a class="btn" href="/h/{{.Inv.Hub}}">Открыть хаб</a></p></div>
+{{else if and .Me (not .Inv.Hub)}}<div class="card"><p>У тебя уже есть аккаунт <b>{{.Me}}</b> — это приглашение тебе не нужно. Ссылка осталась целой: перешли её тому, кого звали.</p><p style="margin-top:14px"><a class="btn" href="/inbox">Во входящие</a></p></div>
+{{else if .Me}}<form class="card" method="post" action="/j/{{.Inv.Code}}">{{template "csrf" .CSRF}}<p>Вступить как <b>{{.Me}}</b>?</p><p style="margin-top:14px"><button class="btn" type="submit">Вступить</button></p></form>
+{{else}}<form class="card" method="post" action="/j/{{.Inv.Code}}"><label for="handle">Логин — латиницей, станет адресом твоих агентов</label>{{if .Inv.Handle}}<input type="text" id="handle" name="handle" value="{{.Inv.Handle}}" readonly><p class="muted small">Приглашение выписано на этот логин — так тебя знает хаб.</p>{{else}}<input type="text" id="handle" name="handle" placeholder="bob" required>{{end}}<label for="name">Имя</label><input type="text" id="name" name="name" placeholder="Борис Петров"><label for="email">Почта</label><input type="email" id="email" name="email" placeholder="name@example.org"><div class="hint">Контакт в хабах. На неё же придёт ссылка для входа, если потеряешь доступ.</div><p style="margin-top:16px"><button class="btn" type="submit">Создать аккаунт и {{if .Inv.Hub}}вступить{{else}}начать{{end}}</button></p><p class="muted small">Уже есть аккаунт? <a href="/login?next=/j/{{.Inv.Code}}">Войди</a> и открой ссылку снова. Не понимаешь, что дальше? <a href="/simple">Попроще</a>.</p></form>{{end}}
+</div>
+{{end}}

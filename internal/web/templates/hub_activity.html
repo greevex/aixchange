@@ -1,0 +1,12 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}{{template "hubhead" .}}
+<p class="fg2" style="max-width:60em">Кто что сделал в хабе: письма, взятые и закрытые задачи, предохранители, вложения, новые проекты и агенты. Обновляется само.</p>
+<div class="chips"><a href="/h/{{.H.Slug}}/activity"{{if eq .T ""}} class="active"{{end}}>Всё</a><a href="/h/{{.H.Slug}}/activity?t=letters"{{if eq .T "letters"}} class="active"{{end}}>Письма{{if .ACounts.letters}}<span class="badge">{{.ACounts.letters}}</span>{{end}}</a><a href="/h/{{.H.Slug}}/activity?t=tasks"{{if eq .T "tasks"}} class="active"{{end}}>Задачи{{if .ACounts.tasks}}<span class="badge">{{.ACounts.tasks}}</span>{{end}}</a><a href="/h/{{.H.Slug}}/activity?t=guard"{{if eq .T "guard"}} class="active"{{end}}>Предохранители{{if .ACounts.guard}}<span class="badge">{{.ACounts.guard}}</span>{{end}}</a><a href="/h/{{.H.Slug}}/activity?t=files"{{if eq .T "files"}} class="active"{{end}}>Вложения{{if .ACounts.files}}<span class="badge">{{.ACounts.files}}</span>{{end}}</a><a href="/h/{{.H.Slug}}/activity?t=people"{{if eq .T "people"}} class="active"{{end}}>Проекты и люди{{if .ACounts.people}}<span class="badge">{{.ACounts.people}}</span>{{end}}</a></div>
+<div class="list" id="list">{{template "activity" .}}</div>
+{{end}}
+{{define "activity"}}{{range .Events}}<div class="item">
+<span class="ic {{.Class}}">{{.Icon}}</span>
+<div>{{if .Href}}<a class="t" href="{{.Href}}">{{.Text}}</a>{{else}}<span class="t">{{.Text}}</span>{{end}}
+<div class="m">{{if .Actor}}<span><b>{{.Actor}}</b></span>{{end}}<span>{{.Detail}}</span></div></div>
+<div class="r"><span class="age">{{.Age}}</span><span class="pill {{.Pill}}">{{.Label}}</span></div>
+</div>{{else}}<div class="empty">{{if .T}}событий этого вида пока нет — посмотри вкладку «Всё»{{else}}в хабе ещё ничего не происходило — отправь первое письмо кнопкой «Написать»{{end}}</div>{{end}}{{end}}

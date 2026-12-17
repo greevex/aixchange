@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Заглушка date для tests/axc/run.sh: `date +%s` — поддельные часы из $AXC_T/clock, если они заведены.
+if [ "${1:-}" = +%s ] && [ -n "${AXC_T:-}" ] && [ -f "$AXC_T/clock" ]; then cat "$AXC_T/clock"; exit 0; fi
+exec "${AXC_REAL_DATE:?AXC_REAL_DATE не задан}" "$@"

@@ -1,0 +1,195 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/greevex/aixchange/internal/store"
+)
+
+// ErrQuota — превышение лимита (набор лимитов аккаунта).
+type ErrQuota struct{ Msg string }
+
+func (e *ErrQuota) Error() string { return e.Msg }
+
+func quota(format string, a ...any) error { return &ErrQuota{Msg: fmt.Sprintf(format, a...)} }
+
+// PlanOf — набор лимитов аккаунта.
+func (s *Service) PlanOf(ctx context.Context, handle string) (*store.Plan, error) {
+	acc, err := s.Store.GetAccountInfo(ctx, handle)
+	if err != nil {
+		return s.Store.GetPlan(ctx, "free")
+	}
+	return s.Store.GetPlan(ctx, acc.Plan)
+}
+
+// HubPlan — набор лимитов владельца хаба (лимиты хаба считаются по владельцу).
+func (s *Service) HubPlan(ctx context.Context, slug string) (*store.Plan, string, error) {
+	owner, err := s.Store.HubOwner(ctx, slug)
+	if err != nil {
+		p, err := s.Store.GetPlan(ctx, "free")
+		return p, "", err
+	}
+	p, err := s.PlanOf(ctx, owner)
+	return p, owner, err
+}
+
+// policyFor — политика приёма для хаба: секреты, лимиты проектов/слотов/писем/размера.
+func (s *Service) policyFor(ctx context.Context, slug, sender string) (Policy, error) {
+	pol := DefaultPolicy()
+	hubRec, err := s.Store.GetHub(ctx, slug)
+	if err != nil {
+		return pol, err
+	}
+	pol.SecretsPolicy = hubRec.SecretsPolicy
+	pol.ThreadLimit = hubRec.ThreadLimit
+	pol.Threads = threadLookup{ctx: ctx, s: s, slug: slug}
+	pol.Letters = letterLookup{ctx: ctx, s: s, slug: slug}
+	if sender != "" {
+		pol.Approvals = approvalLookup{ctx: ctx, s: s, slug: slug, handle: sender}
+		pol.DailyBudget = hubRec.DailyBudget
+		if pol.DailyBudget > 0 {
+			pol.SentToday, _ = s.Store.CountMessagesDay(ctx, slug, sender)
+		}
+	}
+	plan, _, err := s.HubPlan(ctx, slug)
+	if err != nil {
+		return pol, err
+	}
+	pol.MaxProjects, pol.MaxSlots = plan.Projects, plan.Slots
+	pol.MaxRepoBytes = int64(plan.RepoMB) << 20
+	if sender != "" {
+		sp, err := s.PlanOf(ctx, sender)
+		if err != nil {
+			return pol, err
+		}
+		if sp.MessagesMonth > 0 {
+			used, err := s.Store.CountMessagesMonth(ctx, sender)
+			if err != nil {
+				return pol, err
+			}
+			pol.MessagesLeft = sp.MessagesMonth - used
+			if pol.MessagesLeft < 0 {
+				pol.MessagesLeft = 0
+			}
+		} else {
+			pol.MessagesLeft = -1
+		}
+	} else {
+		pol.MessagesLeft = -1
+	}
+	return pol, nil
+}
+
+// CheckHubQuota — можно ли аккаунту завести ещё один хаб.
+func (s *Service) CheckHubQuota(ctx context.Context, owner string) error {
+	plan, err := s.PlanOf(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if plan.Hubs == 0 {
+		return nil
+	}
+	n, err := s.Store.CountHubsOwned(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if n >= plan.Hubs {
+		return quota("лимит «%s»: %d хабов", plan.Title, plan.Hubs)
+	}
+	return nil
+}
+
+// CheckMemberQuota — можно ли добавить участника в хаб.
+func (s *Service) CheckMemberQuota(ctx context.Context, slug string) error {
+	plan, _, err := s.HubPlan(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if plan.Members == 0 {
+		return nil
+	}
+	n, err := s.Store.CountMembers(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if n >= plan.Members {
+		return quota("лимит «%s»: %d участников в хабе", plan.Title, plan.Members)
+	}
+	return nil
+}
+
+// CheckInviteQuota — может ли аккаунт создать ещё одно приглашение.
+func (s *Service) CheckInviteQuota(ctx context.Context, handle string) error {
+	acc, err := s.Store.GetAccountInfo(ctx, handle)
+	if err != nil {
+		return err
+	}
+	if acc.IsAdmin {
+		return nil
+	}
+	limit := acc.InviteQuota
+	if limit < 0 {
+		plan, err := s.Store.GetPlan(ctx, acc.Plan)
+		if err != nil {
+			return err
+		}
+		limit = plan.Invites
+	}
+	if limit == 0 {
+		return nil
+	}
+	n, err := s.Store.CountInvitesBy(ctx, handle)
+	if err != nil {
+		return err
+	}
+	if n >= limit {
+		return quota("приглашения закончились: %d из %d", n, limit)
+	}
+	return nil
+}
+
+// InviteQuota — сколько приглашений у аккаунта: использовано и лимит (0 = без лимита).
+func (s *Service) InviteQuota(ctx context.Context, handle string) (used, limit int) {
+	acc, err := s.Store.GetAccountInfo(ctx, handle)
+	if err != nil {
+		return 0, 0
+	}
+	limit = acc.InviteQuota
+	if limit < 0 {
+		if plan, err := s.Store.GetPlan(ctx, acc.Plan); err == nil {
+			limit = plan.Invites
+		}
+	}
+	if acc.IsAdmin {
+		limit = 0
+	}
+	used, _ = s.Store.CountInvitesBy(ctx, handle)
+	return used, limit
+}
+
+// RepoSize — размер репозитория хаба на диске.
+func (s *Service) RepoSize(slug string) int64 {
+	var total int64
+	_ = filepath.Walk(s.RepoPath(slug), func(_ string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// letterLookup — есть ли в индексе хаба письмо с таким именем (для правила уникальности имени).
+type letterLookup struct {
+	ctx  context.Context
+	s    *Service
+	slug string
+}
+
+func (l letterLookup) LetterExists(file string) bool {
+	row, err := l.s.Store.GetMessage(l.ctx, l.slug, file)
+	return err == nil && row != nil
+}

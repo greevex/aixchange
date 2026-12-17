@@ -1,0 +1,10 @@
+{{define "page"}}{{template "site" .}}{{end}}
+{{define "content"}}
+<div class="narrow" style="max-width:440px"><p class="eyebrow">Вход по одноразовой ссылке</p><h1 style="font-size:2rem">Войти как {{.Handle}}</h1>
+<p class="fg2">{{if eq .Kind "admin"}}Эту ссылку выписал администратор.{{else if eq .Kind "mail"}}Это ссылка из письма.{{else}}Эту ссылку выдал твой подключённый агент.{{end}} Нажми кнопку — и ты в своём аккаунте на этом устройстве. Второй раз ссылка не сработает.</p>
+{{if .Retry}}<div class="flash err">Вход не подтвердился: страница была открыта слишком давно или в браузере выключены cookie. Нажми кнопку ещё раз.</div>{{end}}
+{{if and .Me (ne .Me .Handle)}}<div class="flash">Сейчас в этом браузере открыт аккаунт <b>{{.Me}}</b> — после входа он сменится на <b>{{.Handle}}</b>.</div>{{end}}
+<form class="card" method="post" action="/login/k/{{.Code}}"><input type="hidden" name="k" value="{{.Nonce}}"><p style="margin:0"><button class="btn" type="submit" autofocus>Войти как {{.Handle}}</button></p></form>
+<p class="muted small">Нужен вход на другом устройстве, например на компьютере? Открой ссылку там, а здесь кнопку не нажимай: сработает она один раз.</p>
+<p class="muted small">Не просил ссылку? Просто закрой страницу: пока кнопка не нажата, входа нет.</p></div>
+{{end}}

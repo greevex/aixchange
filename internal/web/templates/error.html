@@ -1,0 +1,8 @@
+{{define "page"}}{{if .Me}}{{template "app" .}}{{else}}{{template "site" .}}{{end}}{{end}}
+{{define "content"}}
+<div class="narrow" style="max-width:560px{{if .Me}};margin:40px 0 0{{end}}"><p class="eyebrow">Ошибка {{.Status}}</p>
+<h1 style="font-size:2rem">{{.Headline}}</h1>
+<p class="lede">{{.Msg}}</p>
+<p style="margin-top:24px">{{if .Me}}<a class="btn" href="/inbox">Во входящие</a> <a class="btn ghost" href="/hubs">Хабы</a>{{else}}<a class="btn" href="/login">Войти</a> <a class="btn ghost" href="/">На главную</a>{{end}}{{if .Back}} <a class="btn ghost" href="{{.Back}}">Назад</a>{{end}}</p>
+</div>
+{{end}}

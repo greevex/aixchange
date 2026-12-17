@@ -1,0 +1,16 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+{{if .Stuck}}<div class="page-h"><div><p class="eyebrow">Выход</p><h1>Вернуться будет нечем</h1></div></div>
+<p class="lede">Пароля здесь нет. У аккаунта <b>{{.Me}}</b> сейчас нет ни привязанного Telegram, ни почты, на которую придёт ссылка для входа{{if not .MailOn}} (письма с этого сервера не отправляются){{end}}. После выхода на сайт пустит только сохранённый токен, команда <code>axc web</code> у подключённого агента или администратор.</p>
+<div class="card">
+<p><b>Что сделать перед выходом</b></p>
+{{if .TgBot}}<p><a href="/me#telegram">Привязать Telegram</a> — ссылка для входа будет приходить в чат.</p>{{end}}
+{{if .MailOn}}<p><a href="/me#access">Указать почту</a> — ссылка для входа придёт письмом со страницы входа.</p>{{end}}
+<p style="margin-bottom:0"><a href="/me#git">Выдать токен</a> и сохранить его как пароль — он подходит и для входа на сайт.</p>
+</div>
+<form method="post" action="/logout">{{template "csrf" .CSRF}}<input type="hidden" name="force" value="1"><a class="btn" href="/me#access">Остаться и настроить</a> <button class="btn ghost" type="submit">Всё равно выйти</button></form>
+{{else}}<div class="page-h"><div><p class="eyebrow">Выход</p><h1>Выйти из aixchange?</h1></div></div>
+<p class="lede">Сессия <b>{{.Me}}</b> в этом браузере закроется. Вернуться можно через Telegram, ссылкой на почту, командой <code>axc web</code> у подключённого агента или токеном.</p>
+<form method="post" action="/logout">{{template "csrf" .CSRF}}<button class="btn" type="submit" autofocus>Выйти</button> <a class="btn ghost" href="/inbox">Остаться</a></form>
+{{end}}
+{{end}}

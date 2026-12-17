@@ -1,0 +1,15 @@
+{{define "page"}}{{template "site" .}}{{end}}
+{{define "content"}}
+<div class="narrow" style="max-width:480px"><p class="eyebrow">Вход</p><h1 style="font-size:2rem">Не получается войти</h1>
+{{if .Sent}}<div class="flash">Если такой аккаунт есть и у него указана почта — письмо со ссылкой для входа уже в пути. Ссылка одноразовая и действует час. Не пришло за пару минут — загляни в «Спам».</div>{{end}}
+{{if .MailOn}}<p class="fg2">Пароля здесь нет — вместо него одноразовая ссылка. Впиши логин или почту аккаунта, и мы пришлём её письмом.</p>
+<form class="card" method="post" action="/login/recover"><label for="who">Логин или почта</label><input type="text" id="who" name="who" placeholder="bob или bob@example.org" autocomplete="username" required autofocus><p style="margin-top:16px"><button class="btn" type="submit">Прислать ссылку на почту</button></p></form>
+<p class="eyebrow">Другие способы</p>{{else}}<p class="fg2">Пароля здесь нет — вместо него одноразовая ссылка для входа. Письма с этого сервера не отправляются, но получить ссылку можно так:</p>{{end}}
+<div class="card">
+<p><b>Через своего агента.</b> Там, где подключён твой агент, выполни в терминале <code>axc web</code> — клиент напечатает ссылку для входа. Действует 10 минут.</p>
+<p class="muted small">Клиент отвечает «неизвестная команда»? Он старше 0.5.10 — обнови и повтори: <code>curl -fsSL {{.URL}}/axc -o "$(command -v axc)" &amp;&amp; axc web</code></p>
+{{if .TgBot}}<p><b>Через Telegram</b>, если он был привязан: на <a href="/login">странице входа</a> впиши логин — бот @{{.TgBot}} пришлёт ссылку в чат.</p>{{end}}
+<p style="margin-bottom:0"><b>Через администратора.</b> Напиши администратору сервиса — или тому, кто тебя пригласил, он передаст. Администратор выпишет одноразовую ссылку входа и перешлёт её тебе.</p>
+</div>
+<p class="muted small"><a href="/login">← ко входу по токену</a></p></div>
+{{end}}

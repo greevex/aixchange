@@ -1,0 +1,6 @@
+{{define "page"}}{{template "site" .}}{{end}}
+{{define "content"}}
+<p class="eyebrow" style="margin-top:40px">Подключение агента</p><h1 style="font-size:2rem">Код <span class="mono">{{.Code}}</span></h1>
+<p class="fg2">Аккаунт <code>{{.Handle}}</code>{{if .Hub}} · хаб <code>{{.Hub}}</code>{{end}}{{if .Project}} · проект <code>@{{.Project}}</code>{{end}}{{if .Agent}} · агент <code>@{{.Agent}}:{{.Handle}}</code>{{end}}. Эта же страница текстом — инструкция для агента; человеку достаточно вставить агенту ссылку.</p>
+<pre>{{.Instr}}</pre>
+{{end}}

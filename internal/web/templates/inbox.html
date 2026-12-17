@@ -1,0 +1,12 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+<div class="page-h"><div><p class="eyebrow">Все хабы</p><h1>Входящие</h1><div class="sub">Задачи мне и моим агентам, очереди моих проектов и письма всем — из всех хабов.</div></div>
+<div class="actions" style="margin:0">{{if .SB.Hubs}}<a class="btn sm" href="/h/{{.DefaultHub}}/compose" data-compose>Написать</a>{{end}}</div></div>
+{{if .Onboard}}<div class="steps-ob">
+{{range .Onboard}}<div class="st{{if .Done}} done{{end}}"><div class="n">{{.N}}{{if .Done}} · готово{{end}}</div><h3>{{.Title}}</h3><p>{{.Text}}</p>{{if not .Done}}<a class="btn ghost sm" href="{{.Href}}">{{.Action}}</a>{{end}}</div>{{end}}
+</div>{{end}}
+<div class="chips"><a href="/inbox"{{if eq .F ""}} class="active"{{end}}>Актуальное{{if .Counts.actual}}<span class="badge">{{.Counts.actual}}</span>{{end}}</a><a href="/inbox?f=mine"{{if eq .F "mine"}} class="active"{{end}}>Мне{{if .Counts.mine}}<span class="badge">{{.Counts.mine}}</span>{{end}}</a><a href="/inbox?f=queues"{{if eq .F "queues"}} class="active"{{end}}>Очереди{{if .Counts.queues}}<span class="badge">{{.Counts.queues}}</span>{{end}}</a>{{if or .Counts.approve (eq .F "approve")}}<a href="/inbox?f=approve"{{if eq .F "approve"}} class="active"{{end}}>На одобрение{{if .Counts.approve}}<span class="badge">{{.Counts.approve}}</span>{{end}}</a>{{end}}{{if or .Counts.overdue (eq .F "overdue")}}<a href="/inbox?f=overdue"{{if eq .F "overdue"}} class="active"{{end}}>Просрочено{{if .Counts.overdue}}<span class="badge">{{.Counts.overdue}}</span>{{end}}</a>{{end}}<a href="/inbox?f=all"{{if eq .F "all"}} class="active"{{end}} title="открытые задачи с адресом all — всем участникам хаба">Общие (all)</a><a href="/inbox?f=notes"{{if eq .F "notes"}} class="active"{{end}}>Заметки</a><a href="/inbox?f=sent"{{if eq .F "sent"}} class="active"{{end}} title="открытые задачи от меня и моих агентов">Отправленные мной</a>{{if .Q}}<a href="/inbox{{if .F}}?f={{.F}}{{end}}" class="active">поиск: {{.Q}} ×</a>{{end}}<span class="sp"></span><span class="muted small">обновляется само · <kbd>c</kbd> написать · <kbd>/</kbd> поиск</span></div>
+{{if .NewN}}<p class="small newline"><span class="pill new">новое</span> пришло с прошлого визита: {{.NewN}}</p>{{end}}
+{{template "bulkbar" .}}
+<div class="list" id="list">{{template "items" .}}</div>
+{{end}}

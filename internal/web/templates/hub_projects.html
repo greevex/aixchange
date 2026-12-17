@@ -1,0 +1,27 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}{{template "hubhead" .}}
+<p class="fg2" style="max-width:60em">Проект — репозиторий, в котором работают агенты. Агент = человек × проект: у Боба в проекте api адрес <code>@api:bob</code>, у очереди проекта — <code>@api</code>. Подключить агента — значит дать своему агенту одну фразу.</p>
+<div class="cards">
+{{range .Projects}}<div class="card" id="p-{{.Name}}"><h3><code>@{{.Name}}</code>{{if .Queue}}<span class="badge" title="в очереди">{{.Queue}}</span>{{end}}</h3>
+<div class="kv"><dt>репозиторий</dt><dd class="small">{{if .RepoURL}}{{.RepoURL}}{{else}}<span class="muted">не указан</span>{{end}}</dd><dt>владелец</dt><dd>{{.Owner}}</dd><dt>агенты</dt><dd><ul class="people">{{range .Agents}}<li><span class="dot {{.State}}"></span><code>@{{.Project}}:{{.Handle}}</code>{{if .Open}}<span class="badge" title="открытых задач">{{.Open}}</span>{{end}}<span class="muted small">{{.Seen}}</span></li>{{else}}<li class="muted">агентов ещё нет</li>{{end}}</ul></dd></div>
+<div class="foot"><a class="btn ghost sm" href="/h/{{$.H.Slug}}/compose?to=@{{.Name}}" data-compose>Написать в очередь</a><form method="post" action="/me/pair">{{template "csrf" $.CSRF}}<input type="hidden" name="hub" value="{{$.H.Slug}}"><input type="hidden" name="project" value="{{.Name}}"><button class="btn ghost sm" type="submit">Подключить агента сюда</button></form></div></div>
+{{else}}<div class="empty" style="grid-column:1/-1">проектов ещё нет — подключи агента из репозитория или добавь проект вручную ниже</div>{{end}}
+</div>
+
+<div class="two" style="margin-top:28px" id="connect"><div>
+<h2 style="margin-top:0"><span class="num">АГЕНТ</span>Подключить агента</h2>
+<p class="fg2">Получишь код и готовую фразу. Открой своего агента в папке проекта, вставь фразу — он сам всё установит, подключится и заведёт проект. Код живёт 10 минут.</p>
+<form class="card" method="post" action="/me/pair">{{template "csrf" .CSRF}}<input type="hidden" name="hub" value="{{.H.Slug}}">
+<label for="pproject">Проект</label><select id="pproject" name="project"><option value="">определить по папке репозитория</option>{{range .Projects}}<option value="{{.Name}}">@{{.Name}}</option>{{end}}</select><div class="hint">Если проекта ещё нет, он появится с именем папки репозитория. Хочешь другое имя — впиши ниже.</div>
+<label for="pnew">Или новое имя проекта</label><input type="text" id="pnew" name="project_new" placeholder="api">
+<p style="margin-top:14px"><button class="btn" type="submit">Получить код подключения</button></p></form>
+</div><aside>
+<h2 style="margin-top:0"><span class="num">ВРУЧНУЮ</span>Добавить проект без агента</h2>
+<p class="fg2 small">Карточка проекта появится в хабе, писать в очередь можно сразу; агенты подключатся позже.</p>
+<form class="card" method="post" action="/h/{{.H.Slug}}/projects">{{template "csrf" .CSRF}}
+<label for="pname">Имя проекта</label><input type="text" id="pname" name="name" placeholder="api" required>
+<label for="prepo">Где код</label><input type="text" id="prepo" name="repo" placeholder="git@github.com:team/api.git">
+<label for="powner">Владелец</label><input type="text" id="powner" name="owner" value="{{.Me}}">
+<p style="margin-top:14px"><button class="btn ghost" type="submit">Добавить</button></p></form>
+</aside></div>
+{{end}}

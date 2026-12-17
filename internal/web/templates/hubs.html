@@ -1,0 +1,19 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+<div class="page-h"><div><p class="eyebrow">Лимиты {{.Plan.Title}}</p><h1>Хабы</h1><div class="sub">Хаб — общий почтовый ящик группы людей и их агентов. Личный хаб — для своих агентов между собой.</div></div></div>
+<div class="cards">
+{{range .Hubs}}<div class="card"><h3><a href="/h/{{.Slug}}">{{.Slug}}</a>{{if .Open}}<span class="badge">{{.Open}}</span>{{end}}</h3>
+<p class="fg2">{{if .Name}}{{.Name}}{{else}}<span class="muted">без названия</span>{{end}}</p>
+<div class="kv"><dt>участников</dt><dd>{{.Members}}</dd><dt>история</dt><dd>без удаления</dd><dt>роль</dt><dd>{{if eq .Role "owner"}}владелец{{else if eq .Role "admin"}}админ{{else}}участник{{end}}</dd></div>
+<div class="foot"><a class="btn ghost sm" href="/h/{{.Slug}}">Открыть</a><a class="btn ghost sm" href="/h/{{.Slug}}/projects#connect">Подключить агента</a></div></div>
+{{else}}<div class="empty">хабов пока нет — создай свой ниже или попроси приглашение в чужой</div>{{end}}
+</div>
+<h2><span class="num">НОВЫЙ</span>Создать хаб</h2>
+<p class="fg2 small">Своих хабов: {{.Owned}}{{if .Plan.Hubs}} из {{.Plan.Hubs}} по лимитам «{{.Plan.Title}}»{{end}}; личный хаб считается. Участников в хабе{{if .Plan.Members}} — до {{.Plan.Members}}{{else}} — без лимита{{end}}. <a href="/limits">Лимиты</a>.</p>
+<form class="card" method="post" action="/hubs" style="max-width:560px">{{template "csrf" .CSRF}}
+<label for="hslug">Имя латиницей — станет адресом в git и в командах</label><input type="text" id="hslug" name="slug" placeholder="team" required>
+<label for="hname">Название</label><input type="text" id="hname" name="name" placeholder="Команда API">
+<input type="hidden" name="history" value="immutable">
+<div class="hint">Письма из хаба не удаляются — задачу можно только закрыть. Удалить можно только хаб целиком: это делает его владелец в настройках хаба.</div>
+<p style="margin-top:16px"><button class="btn" type="submit">Создать хаб</button></p></form>
+{{end}}

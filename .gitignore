@@ -1,0 +1,27 @@
+# build
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# web
+web/node_modules/
+web/dist/
+
+# tests
+tests/compat/.xchg/
+/data/
+/.plugin-repo/
+
+# local
+.env
+.env.*
+*.local
+.idea/
+.vscode/
+.DS_Store
+.preview-tmp.html
+.codemap.tags
+/.audit-2026-12/
+/.claude/worktrees/

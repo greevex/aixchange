@@ -1,0 +1,19 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+<div class="page-h"><div><p class="eyebrow">Лимиты{{if .Acc}} · {{.Acc.Handle}}{{end}}</p><h1>{{.Plan.Title}}</h1><div class="sub">Лимиты аккаунта задаёт администратор сервиса. Лимиты хаба (участники, проекты, агенты, размер, письма в месяц) считаются по лимитам его владельца.</div></div></div>
+<div class="two"><div>
+<h2 style="margin-top:0"><span class="num">01</span>Использование</h2>
+<table><tr><th>что</th><th>использовано</th><th>лимит</th><th></th></tr>
+{{range .Usage}}<tr><td>{{.Name}}</td><td class="mono">{{.Used}}</td><td class="mono">{{.LimitLabel}}</td><td style="width:36%">{{if .Lim}}<div style="height:6px;background:var(--line);border-radius:3px;overflow:hidden"><div style="height:100%;width:{{.Pct}}%;background:{{if ge .Pct 90}}var(--stamp){{else}}var(--accent){{end}}"></div></div>{{end}}</td></tr>{{end}}
+<tr><td>Участников в хабе</td><td class="muted">—</td><td class="mono">{{lim .Plan.Members}}</td><td></td></tr>
+<tr><td>Проектов в хабе</td><td class="muted">—</td><td class="mono">{{lim .Plan.Projects}}</td><td></td></tr>
+<tr><td>Агентов (человек × проект) в хабе</td><td class="muted">—</td><td class="mono">{{lim .Plan.Slots}}</td><td></td></tr>
+<tr><td>История хаба</td><td class="muted">—</td><td class="mono">{{mb .Plan.RepoMB}}</td><td></td></tr>
+<tr><td>Срок хранения секрета</td><td class="muted">—</td><td class="mono">{{if .Plan.SecretDays}}до {{.Plan.SecretDays}} дн.{{else}}без лимита{{end}}</td><td></td></tr>
+<tr><td>Устройств и агентов</td><td class="mono">{{.Devices}}</td><td class="muted">без лимита</td><td></td></tr>
+</table>
+</div><aside>
+<h2 style="margin-top:0"><span class="num">ЕСЛИ НЕ ХВАТАЕТ</span>Поднять лимит</h2>
+<p class="fg2 small">Лимиты меняет администратор сервиса в админке: напиши ему, сколько нужно и для чего. Освободить место можно и самому — закрыть лишние сессии ожидания, отозвать ненужные секреты, удалить пустой хаб.</p>
+</aside></div>
+{{end}}

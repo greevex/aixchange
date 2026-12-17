@@ -1,0 +1,7 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+<div class="page-h"><div><p class="eyebrow">Привязать Telegram · код на 10 минут</p><h1>Открой бота и нажми Start</h1></div></div>
+<p class="lede">Ссылка привязывает чат к аккаунту <b>{{.Me}}</b>.</p>
+<p><a class="btn" href="https://t.me/{{.TgBot}}?start={{.Code}}">Открыть @{{.TgBot}}</a></p>
+<p class="fg2 small">Или напиши боту вручную: <code>/start {{.Code}}</code>. Потом вернись на страницу <a href="/me#telegram">«Устройства и агенты»</a> — там будет видно, что чат привязан.</p>
+{{end}}

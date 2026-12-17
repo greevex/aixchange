@@ -1,0 +1,1069 @@
+#!/usr/bin/env bash
+# axc — клиент aixchange для агентов без клона хаба: команды xchg поверх HTTP API.
+# Использование: axc <команда> [...]; `axc help` — список, `axc help <команда>` — одна команда.
+# Нужны bash ≥ 3.2 и curl; без jq и python. Linux, macOS (BSD sed/awk), Git Bash на Windows.
+set -euo pipefail
+
+VERSION="0.6.2"
+CONF_DIR="${AIXCHANGE_CONF_DIR:-$HOME/.config/aixchange}"
+CONF="$CONF_DIR/config"
+AUTH_FILE="$CONF_DIR/auth"   # заголовок авторизации для curl -K: токен не виден в аргументах (ps)
+URL="" TOKEN="" DEFAULT_HUB="" DIGEST=""
+OPT_HUB="${AIXCHANGE_HUB:-}"
+OPT_PROJECT="${AIXCHANGE_PROJECT:-${AXC_PROJECT:-${XCHG_PROJECT:-}}}"
+SCOPE="${AIXCHANGE_HUBS:-}"; SCOPE="${SCOPE//[[:space:]]/}"   # только эти хабы (a,b): к каждому запросу — hubs=
+AS_PERSON=0 IDEM="" CMD=""
+BRIEF=0 HOOK_EVENT=""
+STATUS="" BODY="" RAW_BODY="" CURL_RC=0 NOSCOPE=0
+AUTH_ARGS=()
+TMPD=""
+
+# --- ошибки: код 1 — отказ или сбой, 2 — неверный вызов, 3 — таймаут ожидания -------------------------
+die()  { fail_out 1 "axc: $*"; }
+udie() { fail_out 2 "axc: $*"; }
+fail_out() {  # <код> <строка>; в режиме хука — строка в stdout не чаще раза в час и код 0
+  [ "$BRIEF" = 0 ] || hook_note other "$2"
+  printf '%s\n' "$2" >&2; exit "$1"
+}
+need_val() { [ $# -ge 2 ] || udie "$1: нужно значение (axc help ${CMD:-})"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Хук не должен ни молчать вечно, ни спамить: о сбое — одна строка на причину не чаще раза в час,
+# отметка времени — в каталоге конфига. Хук всегда завершается с кодом 0 (иначе Claude Code заблокирует ввод).
+hook_note() {  # <причина> <строка>
+  local f="$CONF_DIR/hook-$1" now last=0
+  now=$(date +%s)
+  if [ -f "$f" ]; then IFS= read -r last < "$f" || true; fi
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge 3600 ]; then
+    ( umask 077; mkdir -p "$CONF_DIR" && printf '%s\n' "$now" > "$f" ) 2>/dev/null || true
+    printf '%s\n' "$2"
+  fi
+  exit 0
+}
+hook_ok() { local f; for f in "$CONF_DIR"/hook-*; do [ ! -e "$f" ] || rm -f "$f"; done; return 0; }
+
+# --- конфиг: url, token, default, digest --------------------------------------------------------------
+load_conf() {
+  [ -f "$CONF" ] || return 0
+  local k v
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    k="${k//[[:space:]]/}"; v="${v:-}"
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    case "$k" in url) URL="$v";; token) TOKEN="$v";; default) DEFAULT_HUB="$v";; digest) DIGEST="$v";; esac
+  done < "$CONF"
+  case "$DIGEST" in *[!0-9]*) die "$CONF: digest = $DIGEST, а нужно число строк (0 — не сворачивать)";; esac
+  [ -z "$TOKEN" ] || auth_use "$AUTH_FILE"
+}
+require_conf() {
+  [ -z "$URL" ] || [ -z "$TOKEN" ] || return 0
+  [ "$BRIEF" = 0 ] || hook_note noconf "aixchange: не подключено — почта не проверяется: /aixchange:connect <ссылка с кодом> или axc connect <url> --code КОД"
+  die "не подключено: axc connect <url> --code КОД (код — на странице «Подключить агента» сервиса)"
+}
+write_conf() {  # <url> <token> <default>
+  ( umask 077; mkdir -p "$CONF_DIR" && chmod 700 "$CONF_DIR" 2>/dev/null
+    { echo "# aixchange — подключение к сервису (не в git)"; echo "url = $1"; echo "token = $2"
+      [ -z "$3" ] || echo "default = $3"; [ -z "$DIGEST" ] || echo "digest = $DIGEST"; } > "$CONF" ) || die "не записать $CONF"
+  chmod 600 "$CONF" 2>/dev/null || true
+}
+# auth_use <файл>: токен уходит в curl через -K (файл 0600), а не аргументом; не вышло записать — аргументом.
+auth_use() {
+  local want="header = \"Authorization: Bearer $TOKEN\"" got=""
+  if [ -f "$1" ]; then IFS= read -r got < "$1" || true; fi
+  if [ "$got" != "$want" ]; then
+    if ! ( umask 077; mkdir -p "${1%/*}" && printf '%s\n' "$want" > "$1" ) 2>/dev/null; then
+      AUTH_ARGS=(-H "Authorization: Bearer $TOKEN"); return 0
+    fi
+  fi
+  AUTH_ARGS=(-K "$1")
+}
+tmpd() {
+  [ -z "$TMPD" ] || return 0
+  TMPD=$(mktemp -d "${TMPDIR:-/tmp}/axc.XXXXXX" 2>/dev/null) || TMPD=""
+  [ -n "$TMPD" ] || die "не создать временный каталог в ${TMPDIR:-/tmp}"
+  trap 'rm -rf "$TMPD"' EXIT
+}
+
+# --- HTTP -----------------------------------------------------------------------------------------
+ENC=""
+urlenc() {  # <строка> → ENC: %-кодирование по байтам
+  local LC_ALL=C s="$1" i c h o=""
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      [a-zA-Z0-9.~_-]) o="$o$c";;
+      *) printf -v h '%d' "'$c"; printf -v h '%%%02X' $((h & 255)); o="$o$h";;
+    esac
+  done
+  ENC="$o"
+}
+Q="" QP=""
+qa() { [ -n "${2:-}" ] || return 0; urlenc "$2"; Q="$Q&$1=$ENC"; }   # параметр, если значение не пусто
+qpath() { QP="$1"; [ -z "$Q" ] || QP="$1?${Q#&}"; }
+scope_path() {  # <путь> → SP: с hubs=, если задан AIXCHANGE_HUBS
+  SP="$1"
+  [ -n "$SCOPE" ] && [ "$NOSCOPE" = 0 ] || return 0
+  urlenc "$SCOPE"
+  case "$SP" in *\?*) SP="$SP&hubs=$ENC";; *) SP="$SP?hubs=$ENC";; esac
+}
+HDR=""
+hdr() {  # <имя> → HDR: значение заголовка последнего ответа
+  HDR=""; [ -f "$TMPD/h" ] || return 0
+  local l; shopt -s nocasematch
+  while IFS= read -r l || [ -n "$l" ]; do
+    l="${l%$'\r'}"
+    case "$l" in HTTP/*) HDR="";; "$1":*) HDR="${l#*:}"; HDR="${HDR#"${HDR%%[![:space:]]*}"}";; esac
+  done < "$TMPD/h"
+  shopt -u nocasematch
+}
+# api [-r safe|conn|none] [-c сек] [-m сек] [-b файл] [-k] <метод> <путь?query> [аргументы curl...]
+#   → STATUS, BODY (без хвостовых переводов строк), RAW_BODY (как есть), CURL_RC.
+# -r — когда повторять (до трёх раз, паузы 1, 3, 5 с): safe — GET и записи с Idempotency-Key: сбой сети и
+#   502/503/504; conn — только когда запрос точно не дошёл (нет соединения, 503); none — без повторов.
+#   429 с Retry-After ≤ 10 с — один повтор. -b — тело из файла (повтор шлёт его заново). -k — сбой сети не
+#   завершает команду. Переадресации не выполняются: 3xx — ошибка адреса сервиса.
+api() {
+  local retry="" ct=10 mt=60 bodyf="" keep=0
+  while :; do case "$1" in
+    -r) retry="$2"; shift 2;; -c) ct="$2"; shift 2;; -m) mt="$2"; shift 2;; -b) bodyf="$2"; shift 2;; -k) keep=1; shift;;
+    *) break;; esac; done
+  local method="$1" path="$2"; shift 2
+  [ -n "$retry" ] || { [ "$method" = GET ] && retry=safe || retry=conn; }
+  if [ "$BRIEF" = 1 ]; then retry=none ct=3 mt=8; fi
+  scope_path "$path"; path="$SP"
+  tmpd
+  local out n=0 again p r429=0 a
+  a=(-sS -X "$method" ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} -H "Accept: text/plain" -H "X-Axc-Version: $VERSION" -A "axc/$VERSION"
+     --connect-timeout "$ct" --max-time "$mt" -D "$TMPD/h" -w '\n%{http_code}')
+  while :; do
+    CURL_RC=0 STATUS="" RAW_BODY="" BODY=""
+    rm -f "$TMPD/h"
+    if [ -n "$bodyf" ]; then
+      out=$(curl "${a[@]}" --data-binary @- "$@" "$URL$path" < "$bodyf" 2>"$TMPD/e") || CURL_RC=$?
+    else
+      out=$(curl "${a[@]}" "$@" "$URL$path" 2>"$TMPD/e") || CURL_RC=$?
+    fi
+    if [ "$CURL_RC" = 0 ]; then
+      STATUS="${out##*$'\n'}"; RAW_BODY="${out%$'\n'*}"; [ "$out" != "$STATUS" ] || RAW_BODY=""
+      BODY="$RAW_BODY"; while [ "${BODY%$'\n'}" != "$BODY" ]; do BODY="${BODY%$'\n'}"; done
+    fi
+    again=0 p=""
+    case "$retry:$CURL_RC" in
+      safe:5|safe:6|safe:7|safe:16|safe:18|safe:28|safe:35|safe:52|safe:55|safe:56|safe:92) again=1;;
+      conn:5|conn:6|conn:7) again=1;;
+    esac
+    if [ "$CURL_RC" = 0 ]; then
+      case "$retry:$STATUS" in safe:502|safe:503|safe:504|conn:503) again=1;; esac
+      if [ "$STATUS" = 503 ] || [ "$STATUS" = 429 ]; then
+        hdr Retry-After; case "$HDR" in ''|*[!0-9]*) ;; *) [ "$HDR" -gt 10 ] || p="$HDR";; esac
+      fi
+      if [ "$STATUS" = 429 ] && [ "$retry" != none ] && [ "$r429" = 0 ] && [ -n "$p" ]; then again=1 r429=1 n=$((n > 2 ? n : 2)); fi
+    fi
+    [ "$again" = 1 ] && [ "$n" -lt 3 ] || break
+    [ -n "$p" ] || case "$n" in 0) p=1;; 1) p=3;; *) p=5;; esac
+    sleep "$p"; n=$((n + 1))
+  done
+  if [ "$CURL_RC" != 0 ]; then
+    [ "$keep" = 0 ] || return 0
+    local e=""; [ ! -s "$TMPD/e" ] || IFS= read -r e < "$TMPD/e" || true
+    [ "$BRIEF" = 0 ] || hook_note down "aixchange: сервис недоступен — почта не проверяется ($URL; axc doctor)"
+    die "нет связи с $URL${e:+ — $e} (axc doctor)"
+  fi
+  case "$STATUS" in 3*) hdr Location; die "сервис ответил переадресацией (HTTP $STATUS${HDR:+ → $HDR}): проверь адрес сервиса в $CONF (axc connect https://…)";; esac
+  return 0
+}
+check() {
+  case "$STATUS" in 2*) return 0;; esac
+  if [ "$BRIEF" = 1 ]; then
+    case "$STATUS" in
+      401) hook_note token "aixchange: токен не принят — подключись заново: axc connect $URL --code КОД (код — на странице «Устройства и агенты»)";;
+      5*) hook_note down "aixchange: сервис недоступен — почта не проверяется (HTTP $STATUS; axc doctor)";;
+      *) hook_note other "${BODY%%$'\n'*}";;
+    esac
+  fi
+  if [ -n "$BODY" ]; then printf '%s\n' "$BODY" >&2; else echo "axc: HTTP $STATUS" >&2; fi
+  [ "$STATUS" != 401 ] || echo "axc: токен не принят (отозван?) — подключись заново: axc connect $URL --code КОД" >&2
+  [ "$STATUS" != 400 ] || exit 2
+  exit 1
+}
+say() { [ -z "$BODY" ] || printf '%s\n' "$BODY"; }
+
+# --- личность: кто пишет ------------------------------------------------------------------------------
+# Агент = человек × проект. Проект назван явно (--project, AIXCHANGE_PROJECT, git config xchg.project) — шлём
+# project=; иначе в репозитории — dir= (имя основного репозитория) и repo= (origin без учётных данных): сервер
+# найдёт проект по карточке; auto=1 — сервер сам заведёт агента при первой записи. Вне репозитория — ничего:
+# токен, привязанный к агенту, сервер узнаёт сам.
+ID_DONE=0 ROOT="" CFG_PROJECT="" REPO_HUB="" ORIGIN="" DOCS="" IDQ="" SC=""
+repo_root() {  # → корень основного репозитория (для worktree — главного)
+  local out inside common
+  out=$(git rev-parse --is-inside-work-tree --git-common-dir 2>/dev/null) || return 1
+  inside="${out%%$'\n'*}"; common="${out#*$'\n'}"
+  [ "$inside" = true ] || return 1
+  common=$(cd "$common" 2>/dev/null && pwd -P) || return 1
+  printf '%s\n' "${common%/*}"
+}
+strip_creds() {  # <адрес> → SC: без логина, пароля и токена (https://u:p@host/x → https://host/x); git@host:path — как есть
+  local u="$1" rest
+  SC="$u"
+  case "$u" in *://*) ;; *) return 0;; esac
+  rest="${u#*://}"
+  case "${rest%%/*}" in *@*) SC="${u%%://*}://${rest#*@}";; esac
+}
+ident_load() {
+  [ "$ID_DONE" = 0 ] || return 0; ID_DONE=1
+  have git || return 0
+  ROOT=$(repo_root) || ROOT=""
+  [ -n "$ROOT" ] || return 0
+  local k v cfg d
+  cfg=$(git -C "$ROOT" config --get-regexp '^((xchg|aixchange)[.](project|hub)|remote[.]origin[.]url)$' 2>/dev/null) || cfg=""
+  while read -r k v; do case "$k" in
+    xchg.project) CFG_PROJECT="$v";; aixchange.project) [ -n "$CFG_PROJECT" ] || CFG_PROJECT="$v";;
+    xchg.hub) REPO_HUB="$v";; aixchange.hub) [ -n "$REPO_HUB" ] || REPO_HUB="$v";;
+    remote.origin.url) ORIGIN="$v";;
+  esac; done <<< "$cfg"
+  strip_creds "$ORIGIN"; ORIGIN="$SC"
+  for d in .claude-docs/index.md CLAUDE.md AGENTS.md GEMINI.md README.md; do [ -f "$ROOT/$d" ] && { DOCS="$d"; break; }; done
+  return 0
+}
+ident_q() {  # [write] → IDQ
+  ident_load
+  IDQ=""
+  if [ "$AS_PERSON" = 1 ]; then IDQ="&as_person=1"; return 0; fi
+  local p="${OPT_PROJECT:-$CFG_PROJECT}"
+  if [ -n "$p" ]; then urlenc "$p"; IDQ="&project=$ENC"
+  elif [ -n "$ROOT" ]; then
+    urlenc "${ROOT##*/}"; IDQ="&dir=$ENC"
+    [ -z "$ORIGIN" ] || { urlenc "$ORIGIN"; IDQ="$IDQ&repo=$ENC"; }
+  fi
+  if [ -n "$ROOT" ]; then IDQ="$IDQ&auto=1"; [ -z "$DOCS" ] || { urlenc "$DOCS"; IDQ="$IDQ&docs=$ENC"; }; fi
+  [ "${1:-}" != write ] || IDQ="$IDQ&strict=1"
+}
+cur_project() { ident_load; CP="${OPT_PROJECT:-$CFG_PROJECT}"; [ -n "$CP" ] || [ -z "$ROOT" ] || CP="${ROOT##*/}"; }
+project_norm() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed 's/[^a-z0-9._-]/-/g; s/--*/-/g; s/^-//; s/-$//'; }
+set_project() {  # <имя> из --project
+  [ "$AS_PERSON" = 0 ] || udie "--project и --as-person вместе не бывают: письмо подписывает агент или человек"
+  OPT_PROJECT="$1"
+}
+set_person() { [ -z "${PROJECT_FLAG:-}" ] || udie "--project и --as-person вместе не бывают: письмо подписывает агент или человек"; AS_PERSON=1; }
+PROJECT_FLAG=""
+idem_init() {  # Idempotency-Key записи: один на команду, повторы идут с ним же (--idem ключ — свой)
+  [ -z "$IDEM" ] || return 0
+  local r=""
+  if [ -r /dev/urandom ]; then r=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || r=""; fi
+  IDEM="axc-$(date +%s)-$$-$RANDOM$RANDOM${r:+-$r}"
+}
+read_body() {  # [что] → BODYF: тело со stdin во временном файле
+  local what="${1:-тело письма}"
+  [ ! -t 0 ] || udie "$what ожидается на stdin"
+  tmpd; BODYF="$TMPD/body"; cat > "$BODYF"
+  grep -q '[^[:space:]]' "$BODYF" 2>/dev/null || udie "$what пустое (текст — на stdin, первая строка «# заголовок»)"
+}
+
+# --- хабы ------------------------------------------------------------------------------------------
+# Хаб для адресов и файлов выбирает сервер; клиент передаёт hub=, только когда хаб назван явно.
+HUBS="" HUBS_OK=0 HUBS_ALL="" HUBS_ALL_OK=0 W=""
+first_words() { W=""; local l; while IFS= read -r l; do l="${l#"${l%%[![:space:]]*}"}"; l="${l%%[[:space:]]*}"; [ -z "$l" ] || W="${W:+$W }$l"; done <<< "$1"; }
+word_in() { case " $2 " in *" $1 "*) return 0;; esac; return 1; }
+hubs_list() {  # → HUBS: мои хабы (в пределах AIXCHANGE_HUBS)
+  [ "$HUBS_OK" = 0 ] || return 0
+  api GET /v1/hubs; check; first_words "$BODY"; HUBS="$W"; HUBS_OK=1
+  [ -n "$SCOPE" ] || { HUBS_ALL="$HUBS"; HUBS_ALL_OK=1; }
+}
+hubs_all() {  # → HUBS_ALL: все мои хабы — отличить «хаб:» в адресе от человека (bob:@api)
+  [ "$HUBS_ALL_OK" = 0 ] || return 0
+  NOSCOPE=1; api GET /v1/hubs; NOSCOPE=0; check; first_words "$BODY"; HUBS_ALL="$W"; HUBS_ALL_OK=1
+}
+in_scope() { [ -n "$SCOPE" ] || return 0; case ",$SCOPE," in *",$1,"*) return 0;; esac; return 1; }
+scope_check() { in_scope "$1" || udie "хаб $1 вне AIXCHANGE_HUBS=$SCOPE: эта сессия работает только с этими хабами"; }
+scope_addr() {  # <адрес>: запись в хаб вне AIXCHANGE_HUBS — отказ
+  [ -n "$SCOPE" ] || return 0
+  local first="${1%%:*}"
+  [ "$first" != "$1" ] && [ -n "$first" ] || return 0
+  in_scope "$first" && return 0
+  hubs_all; if word_in "$first" "$HUBS_ALL"; then scope_check "$first"; fi; return 0
+}
+# need_hub <команда> → NH: для маршрутов с хабом в пути — --hub/AIXCHANGE_HUB, git config xchg.hub, default,
+# единственный хаб.
+NH=""
+need_hub() {
+  NH="$OPT_HUB"
+  if [ -z "$NH" ]; then ident_load; NH="$REPO_HUB"; fi
+  if [ -z "$NH" ] && [ -n "$DEFAULT_HUB" ] && in_scope "$DEFAULT_HUB"; then NH="$DEFAULT_HUB"; fi
+  if [ -z "$NH" ]; then
+    hubs_list
+    case "$HUBS" in
+      "") die "$1: у тебя нет ни одного хаба — тебя ещё никуда не пригласили";;
+      *" "*) udie "$1: хабов несколько ($HUBS) — укажи --hub или default = <хаб> в $CONF";;
+      *) NH="$HUBS";;
+    esac
+  fi
+  scope_check "$NH"
+}
+TARGETS=""
+hub_targets() { if [ -n "$OPT_HUB" ]; then scope_check "$OPT_HUB"; TARGETS="$OPT_HUB"; else hubs_list; TARGETS="$HUBS"; fi; }
+# addr_hub <адрес> → A_HUB (назван явно; пусто — сервер найдёт сам), A_ADDR
+A_HUB="" A_ADDR=""
+addr_hub() {
+  local to="$1" first="${1%%:*}" imp="$OPT_HUB"
+  A_HUB="" A_ADDR="$to"
+  [ -n "$imp" ] || { ident_load; imp="$REPO_HUB"; }
+  if [ "$first" != "$to" ] && [ -n "$first" ] && { [ -n "$imp" ] || [ -n "$SCOPE" ]; }; then
+    hubs_all   # префикс — хаб или человек? (без хаба по умолчанию сервер разберёт префикс сам)
+    if word_in "$first" "$HUBS_ALL"; then A_HUB="$first"; A_ADDR="${to#*:}"; fi
+  fi
+  [ -n "$A_HUB" ] || A_HUB="$imp"
+  [ -z "$A_HUB" ] || scope_check "$A_HUB"
+}
+# file_ref <файл> → F_HUB (из «хаб:» или --hub; пусто — сервер найдёт письмо по имени), F_NAME
+F_HUB="" F_NAME=""
+file_ref() {
+  local spec="$1"
+  F_HUB="" F_NAME="$spec"
+  case "$spec" in *:*) F_HUB="${spec%%:*}"; F_NAME="${spec#*:}";; esac
+  F_NAME="${F_NAME##*/}"
+  [ -n "$F_NAME" ] || udie "нет имени файла: $spec"
+  [ -n "$F_HUB" ] || F_HUB="$OPT_HUB"
+  [ -z "$F_HUB" ] || scope_check "$F_HUB"
+}
+read_hook_input() {  # хук подаёт JSON на stdin; терминал или пустой пайп — не ждём дольше секунды
+  [ ! -t 0 ] || return 0
+  local j="" cwd=""
+  IFS= read -r -t 1 -d '' j || true
+  HOOK_EVENT=$(printf '%s' "$j" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z_]*\)".*/\1/p' | head -1) || HOOK_EVENT=""
+  cwd=$(printf '%s' "$j" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || cwd=""
+  cwd="${cwd//\\\\/\\}"
+  # хук плагина может запуститься не в каталоге сессии: проект определяем по cwd из JSON
+  [ -z "$cwd" ] || cd "$cwd" 2>/dev/null || true
+  return 0
+}
+
+# --- версия и обновление --------------------------------------------------------------------------
+ver_lt() {  # <a> <b>: a старше b
+  local a="$1" b="$2" x y
+  while [ -n "$a" ] || [ -n "$b" ]; do
+    x="${a%%.*}"; y="${b%%.*}"
+    case "$a" in *.*) a="${a#*.}";; *) a="";; esac
+    case "$b" in *.*) b="${b#*.}";; *) b="";; esac
+    x="${x%%[!0-9]*}"; y="${y%%[!0-9]*}"
+    [ "${x:-0}" -ge "${y:-0}" ] || return 0
+    [ "${x:-0}" -le "${y:-0}" ] || return 1
+  done
+  return 1
+}
+script_version() {  # <текст скрипта> → SV
+  SV=""
+  case "$1" in *$'\n'VERSION=\"*) SV="${1#*$'\n'VERSION=\"}"; SV="${SV%%\"*}";; esac
+}
+SELF=""
+self_path() {
+  SELF="$0"
+  case "$SELF" in */*) ;; *) SELF=$(command -v -- "$SELF" 2>/dev/null) || SELF="$0";; esac
+  local d="${SELF%/*}"; [ "$d" != "$SELF" ] || d=.
+  d=$(cd "$d" 2>/dev/null && pwd -P) || d="${SELF%/*}"
+  SELF="$d/${SELF##*/}"
+}
+in_plugin() { case "$SELF" in */plugins/*) return 0;; esac; [ -d "${SELF%/*}/../.claude-plugin" ]; }
+UPD=""
+upd_hint() { self_path; if in_plugin; then UPD="claude plugin update aixchange@aixchange (в сессии — /plugin)"; else UPD="axc update"; fi; }
+KV_HANDLE="" KV_DEVICE="" KV_AGENT="" KV_SRV=""
+kv_parse() {
+  local l
+  while IFS= read -r l; do case "$l" in
+    handle=*) KV_HANDLE="${l#*=}";; device=*) KV_DEVICE="${l#*=}";; agent=*) KV_AGENT="${l#*=}";; server_axc=*) KV_SRV="${l#*=}";;
+  esac; done <<< "$1"
+}
+version_line() {  # <версия клиента на сервере>
+  upd_hint
+  if [ -z "$1" ]; then echo "· версия клиента на сервере не прочиталась ($URL/axc)"
+  elif [ "$1" = "$VERSION" ]; then echo "✓ клиент $VERSION — как на сервере"
+  elif ver_lt "$VERSION" "$1"; then echo "· на сервере клиент $1, у тебя $VERSION — обнови: $UPD"
+  else echo "✓ клиент $VERSION новее, чем на сервере ($1)"; fi
+}
+# update: скачать $URL/axc рядом с собой, проверить и заменить себя атомарно; клиент из плагина не трогает.
+cmd_update() {
+  local force=0
+  while [ $# -gt 0 ]; do case "$1" in --force) force=1; shift;; *) udie "update [--force]";; esac; done
+  [ -n "$URL" ] || die "адрес сервиса неизвестен: сначала axc connect <url> --code КОД"
+  self_path
+  if in_plugin; then echo "axc из плагина Claude Code ($SELF): обнови плагин — claude plugin update aixchange@aixchange (в сессии — /plugin)"; return 0; fi
+  [ ! -L "$SELF" ] || die "$SELF — ссылка: обнови файл, на который она указывает (curl -fsSL $URL/axc -o <файл>)"
+  local dir="${SELF%/*}" new t
+  [ -w "$dir" ] || die "нет права записи в $dir: curl -fsSL $URL/axc -o \"$SELF\""
+  new="$dir/.axc.new.$$"
+  curl -fsS -A "axc/$VERSION" -H "X-Axc-Version: $VERSION" --connect-timeout 10 --max-time 60 -o "$new" "$URL/axc" 2>/dev/null \
+    || { rm -f "$new"; die "не скачалось: $URL/axc (axc doctor)"; }
+  t=$(cat "$new")
+  case "${t%%$'\n'*}" in '#!'*bash*) ;; *) rm -f "$new"; die "по адресу $URL/axc не скрипт axc";; esac
+  script_version "$t"
+  [ -n "$SV" ] || { rm -f "$new"; die "в $URL/axc нет VERSION=: не скрипт axc"; }
+  bash -n "$new" 2>/dev/null || { rm -f "$new"; die "скачанный axc $SV не разбирается bash — не ставлю"; }
+  if [ "$force" = 0 ] && [ "$SV" = "$VERSION" ]; then rm -f "$new"; echo "axc $VERSION — как на сервере, обновлять нечего"; return 0; fi
+  if [ "$force" = 0 ] && ver_lt "$SV" "$VERSION"; then rm -f "$new"; echo "на сервере axc $SV — старше этого $VERSION; не трогаю (axc update --force — поставить всё равно)"; return 0; fi
+  chmod 755 "$new"
+  mv -f "$new" "$SELF" 2>/dev/null || { cp "$new" "$SELF" && rm -f "$new"; } || { rm -f "$new"; die "не заменить $SELF"; }
+  echo "axc обновлён: $VERSION → $SV ($SELF)"
+}
+
+# --- команды: подключение -------------------------------------------------------------------------------
+check_url() {  # <url> <insecure>: http:// — только localhost
+  local hp
+  case "$1" in
+    https://?*) return 0;;
+    http://?*)
+      hp="${1#http://}"; hp="${hp%%/*}"
+      case "$hp" in localhost|localhost:*|127.0.0.1|127.0.0.1:*|"[::1]"|"[::1]:"*) return 0;; esac
+      [ "$2" = 1 ] || udie "http:// без шифрования — только для localhost: https://${1#http://} (или --insecure-http, если токен можно слать открытым текстом)";;
+    *) udie "адрес сервиса — https://… (например https://aixchange.example), а не «$1»";;
+  esac
+}
+cmd_connect() {
+  local usage="connect <url> --code КОД [--agent имя] [--name устройство] [--default хаб] | connect <url> --token-stdin | connect <url> <токен>"
+  [ $# -ge 1 ] || udie "$usage"
+  local url="$1" token="" code="" name="" def="" agent="" tstdin=0 insecure=0 old_url="$URL" old_token="$TOKEN"
+  shift
+  case "${1:-}" in -*|"") ;; *) token="$1"; shift;; esac
+  while [ $# -gt 0 ]; do case "$1" in
+    --code) need_val "$@"; code="$2"; shift 2;; --name) need_val "$@"; name="$2"; shift 2;;
+    --default) need_val "$@"; def="$2"; shift 2;; --agent) need_val "$@"; agent="$2"; shift 2;;
+    --token-stdin) tstdin=1; shift;; --insecure-http) insecure=1; shift;;
+    *) udie "connect: неизвестный аргумент $1 ($usage)";; esac; done
+  case "$url" in */pair/*) [ -n "$code" ] || code="${url##*/pair/}"; code="${code%%/*}"; url="${url%%/pair/*}";; esac
+  url="${url%/}"
+  check_url "$url" "$insecure"
+  [ $(( (${#token} > 0) + (${#code} > 0) + tstdin )) = 1 ] || udie "connect: нужно что-то одно — --code КОД, --token-stdin или токен ($usage)"
+  if [ "$tstdin" = 1 ]; then
+    if [ -t 0 ]; then printf 'токен: ' >&2; IFS= read -rs token || true; echo >&2; else IFS= read -r token || true; fi
+    token="${token//[[:space:]]/}"
+    [ -n "$token" ] || udie "connect --token-stdin: на stdin нет токена"
+  fi
+  URL="$url"
+  if [ -n "$code" ]; then
+    [ -n "$name" ] || name="$(hostname 2>/dev/null || echo agent)"
+    # прежний токен этого же сервиса — серверу: он отзовёт старый токен устройства, живые токены не копятся
+    if [ "$old_url" != "$url" ] || [ -z "$old_token" ]; then AUTH_ARGS=(); fi
+    Q=""; qa code "$code"; qa device_name "$name"; qa agent "$agent"; qpath /v1/pair
+    api POST "$QP"; check
+    token="${BODY%%$'\n'*}"
+    local rest="${BODY#*$'\n'}" hub=""
+    [ "$rest" = "$BODY" ] || { rest="${rest#*$'\n'}"; hub="${rest%%$'\n'*}"; }
+    [ -n "$def" ] || def="$hub"
+  fi
+  case "$token" in *[!A-Za-z0-9._~+/=-]*|"") udie "токен не похож на токен aixchange (axd_…)";; esac
+  TOKEN="$token"; tmpd; auth_use "$TMPD/auth"
+  api GET /v1/me; check
+  local me="$BODY"
+  write_conf "$url" "$token" "$def"
+  auth_use "$AUTH_FILE"
+  echo "подключено: $url"; printf '%s\n' "$me"
+  [ -z "$def" ] || echo "хаб по умолчанию: $def"
+  echo "конфиг: $CONF"
+}
+cmd_status() {
+  [ $# = 0 ] || udie "status — без аргументов"
+  ident_load
+  echo "axc $VERSION · конфиг $CONF"
+  echo "сервис: ${URL:-не подключён} · хаб по умолчанию: ${DEFAULT_HUB:-не задан}${SCOPE:+ · только хабы $SCOPE (AIXCHANGE_HUBS)}"
+  local on=0 who=""
+  if [ -n "$URL" ] && [ -n "$TOKEN" ]; then
+    on=1; api GET /v1/me; check; say
+    api -k GET "/v1/me?format=kv"
+    if [ "$CURL_RC" = 0 ] && [ "$STATUS" = 200 ]; then kv_parse "$BODY"; fi
+  fi
+  [ -z "$KV_HANDLE" ] || who=":$KV_HANDLE"
+  # подпись — как решит сервер: привязка токена важнее проекта, названного здесь
+  if [ -n "$KV_AGENT" ]; then echo "агент: @$KV_AGENT$who — токен привязан к агенту и подписывает им из любого каталога"
+  elif [ -n "$OPT_PROJECT" ]; then echo "агент здесь: @$OPT_PROJECT$who (назван в окружении: AIXCHANGE_PROJECT)"
+  elif [ -n "$CFG_PROJECT" ]; then echo "агент здесь: @$CFG_PROJECT$who (git config xchg.project в $ROOT)"
+  elif [ -n "$ROOT" ]; then echo "агент здесь: @${ROOT##*/}$who (репозиторий $ROOT)"
+  else echo "агента здесь нет: вне репозитория письмо подпишет только человек — зайди в репозиторий проекта или назови агента (--project имя, AIXCHANGE_PROJECT)"; fi
+  [ "$on" = 1 ] || { echo "не подключено: axc connect <url> --code КОД"; return 0; }
+  if [ -n "$KV_SRV" ] && ver_lt "$VERSION" "$KV_SRV"; then upd_hint; echo "· на сервере клиент $KV_SRV, у тебя $VERSION — обнови: $UPD"; fi
+}
+# doctor: что не так с подключением — конфиг, сервер, токен, хабы, проект, PATH, версия; код 1, если есть ✗.
+cmd_doctor() {
+  [ $# = 0 ] || udie "doctor — без аргументов"
+  local bad=0 ok="✓" no="✗" code first
+  echo "axc $VERSION · конфиг $CONF"
+  if [ -z "$URL" ] || [ -z "$TOKEN" ]; then
+    echo "$no не подключено: axc connect <url> --code КОД  или  curl -fsSL <url>/pair/КОД/setup.sh | bash"; exit 1
+  fi
+  echo "$ok сервис $URL"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -A "axc/$VERSION" --connect-timeout 5 --max-time 10 "$URL/healthz" 2>/dev/null) || true
+  case "$code" in
+    200) echo "$ok связь: healthz 200";;
+    ""|000) echo "$no нет связи с $URL: сервер не ответил — проверь адрес и сеть"; exit 1;;
+    *) echo "$no $URL/healthz ответил $code: проверь адрес сервиса"; exit 1;;
+  esac
+  api -k GET "/v1/me?format=kv"
+  [ "$CURL_RC" = 0 ] || { echo "$no нет связи с $URL"; exit 1; }
+  case "$STATUS" in
+    2*) kv_parse "$BODY"
+        if [ -z "$KV_HANDLE" ]; then api GET /v1/me; KV_HANDLE="${BODY%%$'\n'*}"; KV_DEVICE=""; fi   # сервер до 0.6
+        echo "$ok токен: $KV_HANDLE${KV_DEVICE:+ (устройство $KV_DEVICE)}"
+        if [ -n "$KV_AGENT" ]; then echo "$ok токен привязан к агенту @$KV_AGENT:$KV_HANDLE — письма с него подписаны этим агентом из любого каталога"
+        else echo "· токен не привязан к агенту: агент — проект репозитория, где запущен axc (или --project имя)"; fi;;
+    401) echo "$no токен не принят (отозван?): новый код — на странице «Устройства и агенты», затем axc connect $URL --code КОД"; bad=1;;
+    *) echo "$no /v1/me: HTTP $STATUS ${BODY%%$'\n'*}"; bad=1;;
+  esac
+  api -k GET /v1/hubs
+  if [ "$CURL_RC" = 0 ] && [ "$STATUS" = 200 ] && [ -n "$BODY" ]; then
+    echo "$ok хабы:"; printf '%s\n' "$BODY" | sed 's/^/    /'
+    first_words "$BODY"
+    if [ -n "$DEFAULT_HUB" ]; then
+      if word_in "$DEFAULT_HUB" "$W"; then echo "$ok хаб по умолчанию: $DEFAULT_HUB"; else echo "$no хаб по умолчанию $DEFAULT_HUB — не из твоих (axc hubs): поправь default в $CONF"; bad=1; fi
+    else
+      case "$W" in *" "*) echo "· хабов несколько, default не задан: адрес без префикса сервер найдёт сам, all и me — уточни префиксом (или default = <хаб> в $CONF)";; esac
+    fi
+  elif [ "$STATUS" != 401 ]; then
+    echo "$no хабов нет: тебя ещё никуда не пригласили"; bad=1
+  fi
+  ident_q; cur_project
+  [ -z "$ROOT" ] || echo "$ok репозиторий $ROOT → проект «$CP»"
+  Q="$IDQ"; qpath /v1/agent
+  api -k GET "$QP"
+  first="${BODY%%$'\n'*}"
+  case "$CURL_RC:$STATUS" in
+    0:200) case "$first" in *:@*:*) echo "$ok агент: $(printf '%s\n' "$BODY" | tr '\n' ' ' | sed 's/ *$//')";; *) echo "· $first";; esac;;
+    0:400) echo "· вне репозитория и без привязки токена письма подпишет только человек: зайди в репозиторий проекта или назови агента (--project имя)";;
+    0:401) ;;
+    *) echo "$no /v1/agent: HTTP ${STATUS:-—} $first"; bad=1;;
+  esac
+  self_path
+  local sd="${SELF%/*}" t=""
+  case ":$PATH:" in *":$sd:"*) echo "$ok axc в PATH ($sd)";; *) echo "· axc не в PATH: export PATH=\"$sd:\$PATH\" (хукам плагина PATH не нужен)";; esac
+  if [ -z "$KV_SRV" ]; then t=$(curl -sS -A "axc/$VERSION" --connect-timeout 5 --max-time 10 "$URL/axc" 2>/dev/null) || t=""; script_version "$t"; KV_SRV="$SV"; fi
+  version_line "$KV_SRV"
+  [ "$bad" = 0 ] || exit 1
+  echo "всё в порядке"
+}
+cmd_hubs() { [ $# = 0 ] || udie "hubs — без аргументов"; require_conf; api GET /v1/hubs; check; say; }
+# web: одноразовая ссылка для входа на сайт — человеку, который вышел и остался без токена.
+cmd_web() { [ $# = 0 ] || udie "web — без аргументов"; require_conf; api POST /v1/login-link; check; say; }
+cmd_hub() {
+  require_conf; local slug=""
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; -*) udie "hub [slug]";; *) [ -z "$slug" ] || udie "hub [slug]: лишний аргумент $1"; slug="$1"; shift;; esac; done
+  if [ -z "$slug" ]; then need_hub hub; slug="$NH"; else scope_check "$slug"; fi
+  urlenc "$slug"; api GET "/v1/hubs/$ENC"; check; say
+}
+cmd_agent() {
+  require_conf
+  while [ $# -gt 0 ]; do case "$1" in
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    *) udie "agent [--project имя] [--hub H]";; esac; done
+  ident_q; Q="$IDQ"; qa hub "$OPT_HUB"; [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"; qpath /v1/agent
+  api GET "$QP"; check; say
+}
+
+# --- команды: чтение ---------------------------------------------------------------------------------
+cmd_inbox() {
+  local q="" a
+  while [ $# -gt 0 ]; do case "$1" in
+    --brief) shift;; --all) q="$q&all=1"; shift;; --history) q="$q&history=1"; shift;;
+    --max-age) need_val "$@"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+    --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    *) udie "inbox [--brief] [--all] [--history] [--hub H] [--project P]";; esac; done
+  require_conf
+  [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
+  ident_q
+  Q="$q"
+  if [ "$BRIEF" = 1 ]; then
+    # SessionStart — всё открытое; остальные события — только то, что этому агенту ещё не показывали
+    if [ "$HOOK_EVENT" = SessionStart ]; then Q="$Q&scope=open"; else Q="$Q&scope=new"; fi
+    Q="$Q&digest=${DIGEST:-12}"
+  fi
+  qa hub "$OPT_HUB"; Q="$Q$IDQ"; qpath /v1/inbox
+  api GET "$QP"
+  if [ "$STATUS" = 204 ]; then [ "$BRIEF" = 0 ] || hook_ok; return 0; fi
+  check
+  [ "$BRIEF" = 0 ] || hook_ok
+  say
+}
+cmd_wait() {
+  local timeout=0 all=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --timeout) need_val "$@"; timeout="$2"; shift 2;; --interval) need_val "$@"; shift 2;; --all) all=1; shift;;
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    *) udie "wait [--timeout сек] [--all] [--hub H] [--project P]";; esac; done
+  [[ "$timeout" =~ ^[0-9]+$ ]] || udie "wait: --timeout — целые секунды"
+  require_conf
+  [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
+  ident_q
+  local start now left chunk t0 down=0 p
+  start=$(date +%s)
+  while :; do
+    now=$(date +%s)
+    if [ "$timeout" -gt 0 ]; then
+      left=$(( start + timeout - now ))
+      if [ "$left" -le 0 ]; then
+        if [ "$down" = 1 ]; then echo "axc: за ${timeout} с новых сообщений нет (сервис был недоступен)" >&2
+        else echo "axc: за ${timeout} с новых сообщений нет" >&2; fi
+        exit 3
+      fi
+    else left=3600; fi
+    chunk="$left"; [ "$chunk" -le 3600 ] || chunk=3600
+    Q=""; qa timeout "$chunk"; [ -z "$all" ] || Q="$Q&all=1"; qa hub "$OPT_HUB"; Q="$Q$IDQ"; qpath /v1/inbox/wait
+    t0="$now"
+    api -k -r none -m $((chunk + 30)) GET "$QP"
+    p=""
+    if [ "$CURL_RC" != 0 ]; then p=5
+    else case "$STATUS" in
+      200) if [ -n "$BODY" ]; then say; return 0; fi;;   # пустой 200 — как 204
+      204) ;;
+      502|503|504) p=4; hdr Retry-After; case "$HDR" in ''|*[!0-9]*) ;; *) [ "$HDR" -gt 10 ] || p="$HDR";; esac;;
+      *) check;;
+    esac; fi
+    if [ -n "$p" ]; then   # сервис перезапускается или недоступен: подождать и продолжить, не считая ошибкой
+      [ "$down" = 1 ] || echo "axc: сервис недоступен (${STATUS:-сеть}) — жду и повторяю" >&2
+      down=1
+      if [ "$timeout" -gt 0 ]; then now=$(date +%s); left=$(( start + timeout - now )); [ "$left" -gt 0 ] || continue; [ "$p" -le "$left" ] || p="$left"; fi
+      sleep "$p"; continue
+    fi
+    down=0
+    [ $(( $(date +%s) - t0 )) -ge 2 ] || sleep 1   # 204 сразу — не крутить запросы вхолостую
+  done
+}
+cmd_read() {
+  require_conf; local spec=""
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; -*) udie "read <файл>";; *) [ -z "$spec" ] || udie "read <файл>: лишний аргумент $1"; spec="$1"; shift;; esac; done
+  [ -n "$spec" ] || udie "read <файл>"
+  file_ref "$spec"; Q=""; qa hub "$F_HUB"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC"
+  api GET "$QP"; check; say
+  # read не помечает прочитанным: письмо из оборвавшейся сессии должно дождаться следующей
+  local fm="${BODY#---$'\n'}" l k=""
+  if [ "$fm" != "$BODY" ]; then
+    fm="${fm%%$'\n'---*}"
+    while IFS= read -r l; do case "$l" in kind:*) k="${l#kind:}"; k="${k//[[:space:]]/}";; esac; done <<< "$fm"
+  fi
+  [ "$k" = task ] || echo "axc: разобрал — отметь прочитанным: axc seen $spec" >&2
+}
+cmd_thread() {
+  require_conf; local spec=""
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; -*) udie "thread <файл>";; *) [ -z "$spec" ] || udie "thread <файл>: лишний аргумент $1"; spec="$1"; shift;; esac; done
+  [ -n "$spec" ] || udie "thread <файл>"
+  file_ref "$spec"; Q=""; qa hub "$F_HUB"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC/thread"
+  api GET "$QP"; check; say
+}
+cmd_sent() {  # открытые задачи этого агента: ждут ответа или отвечены
+  require_conf; local all="" stale=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --all) all=1; shift;;
+    --stale) shift; case "${1:-}" in ''|-*) stale=14;; *[!0-9]*) udie "sent --stale [дней]: дни — число";; *) stale="$1"; shift;; esac;;
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    *) udie "sent [--all] [--stale [дней]] [--hub H] [--project P]";; esac; done
+  [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
+  ident_q; Q=""; [ -z "$all" ] || Q="&all=1"; qa stale "$stale"; qa hub "$OPT_HUB"; Q="$Q$IDQ"; qpath /v1/sent
+  api GET "$QP"; check; say
+}
+cmd_search() {  # <запрос> [--hub H]: письма по заголовку, отправителю, адресу, файлу и тексту, включая закрытые
+  require_conf; local q=""
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; -*) udie "search <запрос> [--hub H]";; *) [ -z "$q" ] || udie "search: один запрос — в кавычках, если из нескольких слов"; q="$1"; shift;; esac; done
+  [ -n "$q" ] || udie "search <запрос> [--hub H]"
+  [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
+  Q=""; qa q "$q"; qa hub "$OPT_HUB"; qpath /v1/search
+  api GET "$QP"; check; say
+}
+cmd_who() {
+  require_conf; local q="" h
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; -*) udie "who [запрос] [--hub H]";; *) [ -z "$q" ] || udie "who: один запрос"; q="$1"; shift;; esac; done
+  hub_targets
+  for h in $TARGETS; do urlenc "$q"; local qq="$ENC"; urlenc "$h"; api GET "/v1/hubs/$ENC/who?q=$qq"; check; say; done
+}
+cmd_files() {
+  require_conf; [ $# -ge 1 ] || udie "files <файл> [имя [-o путь]]"
+  local ref="$1" name="" out=""; shift
+  case "${1:-}" in -*|"") ;; *) name="$1"; shift;; esac
+  while [ $# -gt 0 ]; do case "$1" in -o) need_val "$@"; out="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; *) udie "files <файл> [имя [-o путь]]: лишний аргумент $1";; esac; done
+  file_ref "$ref"; urlenc "$F_NAME"; local fe="$ENC"
+  if [ -z "$name" ]; then
+    [ -z "$out" ] || udie "files: -o — только с именем вложения"
+    Q=""; qa hub "$F_HUB"; qpath "/v1/messages/$fe/attachments"; api GET "$QP"; check; say; return 0
+  fi
+  if [ -z "$out" ]; then   # без -o существующий файл не затирается: имя-1.ext, имя-2.ext…
+    out="${name##*/}"
+    if [ -e "$out" ]; then
+      local base="$out" ext="" i=1
+      case "$out" in ?*.*) base="${out%.*}"; ext=".${out##*.}";; esac
+      while [ -e "$base-$i$ext" ]; do i=$((i + 1)); done
+      out="$base-$i$ext"
+    fi
+  fi
+  tmpd; urlenc "$name"; local ne="$ENC"; Q=""; qa hub "$F_HUB"; qpath "/v1/messages/$fe/attachments/$ne"; scope_path "$QP"
+  local code rc=0 e=""
+  code=$(curl -sS ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} -H "X-Axc-Version: $VERSION" -A "axc/$VERSION" --connect-timeout 10 --max-time 120 \
+    -o "$out.part" -w '%{http_code}' "$URL$SP" 2>"$TMPD/e") || rc=$?
+  if [ "$rc" != 0 ]; then rm -f "$out.part"; [ ! -s "$TMPD/e" ] || IFS= read -r e < "$TMPD/e" || true; die "вложение $name не скачалось: нет связи с $URL${e:+ — $e}"; fi
+  case "$code" in
+    2*) mv -f "$out.part" "$out"; echo "сохранено: $out";;
+    *) BODY=$(cat "$out.part" 2>/dev/null) || BODY=""; rm -f "$out.part"; STATUS="$code"; check;;
+  esac
+}
+
+# --- команды: запись -------------------------------------------------------------------------------
+# do_send <kind> <адрес> <slug> <re> <ref> <due>; тело — BODYF
+do_send() {
+  addr_hub "$2"; ident_q write; idem_init
+  Q=""; qa to "$A_ADDR"; qa slug "$3"; qa kind "$1"; qa re "$4"; qa ref "$5"; qa due "$6"; qa hub "$A_HUB"
+  [ -n "$A_HUB" ] || qa default_hub "$DEFAULT_HUB"
+  Q="$Q$IDQ"; qpath /v1/messages
+  api -r safe -b "$BODYF" POST "$QP" -H 'Content-Type: text/markdown; charset=utf-8' -H "Idempotency-Key: $IDEM"
+  check; say
+}
+write_flag() {  # общие флаги записи: --project, --as-person, --idem; 0 — флаг разобран (FS — сколько сдвинуть)
+  FS=0
+  case "$1" in
+    --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; FS=2;;
+    --as-person) set_person; FS=1;;
+    --idem) need_val "$@"; IDEM="$2"; FS=2;;
+    *) return 1;;
+  esac
+}
+send_common() {  # <kind> <адрес> <slug> [флаги] < тело
+  local kind="$1" to="$2" slug="$3" re="" ref="" due=""; shift 3
+  while [ $# -gt 0 ]; do
+    if write_flag "$@"; then shift "$FS"; continue; fi
+    case "$1" in
+      --re) need_val "$@"; re="${2##*/}"; re="${re#*:}"; shift 2;; --ref) need_val "$@"; ref="$2"; shift 2;;
+      --due) need_val "$@"; due="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+      *) udie "неизвестный аргумент $1 (axc help $CMD)";;
+    esac
+  done
+  read_body
+  do_send "$kind" "$to" "$slug" "$re" "$ref" "$due"
+}
+cmd_send()  { require_conf; [ $# -ge 2 ] || udie "send <адрес> <slug> [--re файл] [--ref где] [--due срок] [--project P | --as-person] < тело"; send_common task "$@"; }
+cmd_post()  { require_conf; [ $# -ge 2 ] || udie "post <адрес> <slug> [--re файл] [--ref где] [--project P | --as-person] < тело"; send_common note "$@"; }
+# reply: ответ — сообщение, как в xchg (--task — задача; --note принимается молча). Задачу закрывает done или
+# reply --done (ответ и закрытие одним запросом).
+cmd_reply() {
+  require_conf; [ $# -ge 2 ] || udie "reply <файл> <slug> [--task] [--done] [--ref где] [--project P | --as-person] < тело"
+  local src="$1" slug="$2" kind=note ref="" done=""; shift 2
+  while [ $# -gt 0 ]; do
+    if write_flag "$@"; then shift "$FS"; continue; fi
+    case "$1" in
+      --task) kind=task; shift;; --note|--message) kind=note; shift;; --done) done=1; shift;;
+      --ref) need_val "$@"; ref="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+      *) udie "reply: неизвестный аргумент $1 (axc help reply)";;
+    esac
+  done
+  read_body "тело ответа"
+  file_ref "$src"; ident_q write; idem_init
+  Q=""; qa slug "$slug"; qa kind "$kind"; qa ref "$ref"; qa done "$done"; qa hub "$F_HUB"; Q="$Q$IDQ"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC/reply"
+  api -r safe -b "$BODYF" POST "$QP" -H 'Content-Type: text/markdown; charset=utf-8' -H "Idempotency-Key: $IDEM"
+  check; say
+}
+cmd_forward() {  # <файл> <адрес> [--note текст]: копия письма в другой (или тот же) хаб от моего имени
+  require_conf; [ $# -ge 2 ] || udie "forward <файл> <адрес> [--note текст] [--project P | --as-person]"
+  local f="$1" to="$2" note=""; shift 2
+  while [ $# -gt 0 ]; do
+    if write_flag "$@"; then shift "$FS"; continue; fi
+    case "$1" in --note) need_val "$@"; note="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; *) udie "forward: неизвестный аргумент $1";; esac
+  done
+  file_ref "$f"; scope_addr "$to"; ident_q write; idem_init
+  tmpd; printf '%s' "$note" > "$TMPD/note"   # пояснение — телом запроса, а не в адресной строке
+  Q=""; qa to "$to"; qa hub "$F_HUB"; Q="$Q$IDQ"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC/forward"
+  api -r safe -b "$TMPD/note" POST "$QP" -H 'Content-Type: text/plain; charset=utf-8' -H "Idempotency-Key: $IDEM"
+  check; say
+}
+# escalate <slug> [--hub H] < тело: позвать человека — письмо себе-человеку (адрес me): он получит его в Telegram и на сайте.
+cmd_escalate() {
+  require_conf; [ -n "${1:-}" ] && [ "${1#-}" = "$1" ] || udie "escalate <slug> [--hub H] < тело (первая строка «# …» — заголовок)"
+  local slug="$1" first=""; shift
+  while [ $# -gt 0 ]; do
+    if write_flag "$@"; then shift "$FS"; continue; fi
+    case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; *) udie "escalate: неизвестный аргумент $1";; esac
+  done
+  read_body "тело"
+  IFS= read -r first < "$BODYF" || true
+  case "$first" in "# "*) ;; *) { printf '# Нужен человек\n'; cat "$BODYF"; } > "$BODYF.h"; mv -f "$BODYF.h" "$BODYF";; esac
+  do_send task me "$slug" "" "" ""
+}
+cmd_attach() {
+  require_conf; [ $# -ge 2 ] || udie "attach <файл> <путь> [--name имя]"
+  local ref="$1" src="$2" name=""; shift 2
+  while [ $# -gt 0 ]; do case "$1" in
+    --name) need_val "$@"; name="$2"; shift 2;; --idem) need_val "$@"; IDEM="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+    *) udie "attach: неизвестный аргумент $1";; esac; done
+  [ -f "$src" ] || udie "нет файла $src"
+  [ -n "$name" ] || name="${src##*/}"
+  file_ref "$ref"; idem_init
+  Q=""; qa hub "$F_HUB"; qa name "$name"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC/attach"
+  api -r safe -b "$src" POST "$QP" -H 'Content-Type: application/octet-stream' -H "Idempotency-Key: $IDEM"
+  check; say
+}
+cmd_action() {  # <действие> <файл>... [--hub H] [--project P]
+  local act="$1" f r; shift
+  local files=()
+  while [ $# -gt 0 ]; do case "$1" in
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    -*) udie "$act: неизвестный флаг $1 (axc help $act)";; *) files[${#files[@]}]="$1"; shift;; esac; done
+  [ ${#files[@]} -gt 0 ] || udie "$act <файл>…"
+  require_conf; ident_q
+  case "$act" in claim|done|release|reopen) r=conn;; *) r=safe;; esac   # перенос не повторяем, если запрос мог дойти
+  for f in "${files[@]}"; do
+    file_ref "$f"; Q=""; qa hub "$F_HUB"; Q="$Q$IDQ"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC/$act"
+    api -r "$r" POST "$QP"; check; say
+  done
+}
+cmd_seen() {  # [адрес | файл]: прочитано — файл, адрес целиком или все мои адреса
+  require_conf; local target=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    -*) udie "seen [адрес | файл] [--hub H]";; *) [ -z "$target" ] || udie "seen: один адрес или файл"; target="$1"; shift;; esac; done
+  case "$target" in *.md) cmd_action seen "$target"; return 0;; esac
+  ident_q
+  local h hubs="" addr="$target" first="${target%%:*}" okn=0 last=""
+  if [ -z "$target" ]; then hub_targets; hubs="$TARGETS"
+  else
+    hubs_list
+    if [ "$first" != "$target" ] && word_in "$first" "$HUBS"; then hubs="$first"; addr="${target#*:}"
+    elif [ -n "$OPT_HUB" ]; then scope_check "$OPT_HUB"; hubs="$OPT_HUB"
+    else hubs="$HUBS"; fi   # адрес без хаба — в каждом моём хабе, где он есть
+  fi
+  set -- $hubs
+  for h in "$@"; do
+    Q=""; qa hub "$h"; qa addr "$addr"; Q="$Q$IDQ"; qpath /v1/seen
+    api -r safe POST "$QP"
+    case "$STATUS" in
+      2*) say; okn=$((okn + 1));;
+      404|422) if [ $# -gt 1 ]; then last="$BODY"; else check; fi;;
+      *) check;;
+    esac
+  done
+  [ "$okn" -gt 0 ] || [ -z "$last" ] || { printf '%s\n' "$last" >&2; exit 1; }
+}
+cmd_projects() {
+  require_conf
+  if [ "${1:-}" = add ]; then shift; cmd_project_add "$@"; return 0; fi
+  while [ $# -gt 0 ]; do case "$1" in
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    *) udie "projects [--hub H] | projects add [имя] [--repo <где код>] [--owner login] [--docs путь] [--hub H]";; esac; done
+  ident_q; hub_targets
+  local h; for h in $TARGETS; do Q="$IDQ"; urlenc "$h"; qpath "/v1/hubs/$ENC/projects"; api GET "$QP"; check; say; done
+}
+cmd_project_add() {
+  local name="" repo="" owner="" docs="" from_repo=0
+  case "${1:-}" in -*|"") ;; *) name="$1"; shift;; esac
+  while [ $# -gt 0 ]; do case "$1" in
+    --repo) need_val "$@"; repo="$2"; shift 2;; --owner) need_val "$@"; owner="$2"; shift 2;;
+    --docs) need_val "$@"; docs="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+    *) udie "projects add [имя] [--repo <где код>] [--owner login] [--docs путь] [--hub H]";; esac; done
+  ident_load
+  [ -n "$name" ] || { cur_project; name="$CP"; from_repo=1; }
+  [ -n "$name" ] || udie "projects add: не в git-репозитории — укажи имя проекта"
+  if ! [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+    [ "$from_repo" = 0 ] || udie "имя репозитория «$name» не годится для проекта (нужно [a-z0-9._-]): axc projects add $(project_norm "$name")"
+    udie "имя проекта — [a-z0-9._-], с буквы или цифры, например: axc projects add $(project_norm "$name")"
+  fi
+  if [ "$from_repo" = 0 ] && [ -n "$ROOT" ] && [ -z "$CFG_PROJECT" ] && ! [[ "${ROOT##*/}" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+    git -C "$ROOT" config xchg.project "$name"; echo "репозиторий ${ROOT##*/} теперь проект «$name» (git config xchg.project)"
+  fi
+  if [ -n "$repo" ]; then strip_creds "$repo"; repo="$SC"; else repo="$ORIGIN"; fi   # в карточке — где код, а не как войти
+  [ -n "$docs" ] || docs="$DOCS"
+  need_hub "projects add"
+  Q=""; qa name "$name"; qa repo_url "$repo"; qa owner "$owner"; qa docs_entry "$docs"; urlenc "$NH"; qpath "/v1/hubs/$ENC/projects"
+  api POST "$QP"; check; say
+}
+JE=""
+json_esc() {  # <строка> → JE: содержимое строки JSON
+  local LC_ALL=C s="$1" cc
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"
+  cc=$(printf '[\001-\037\177]'); s="${s//$cc/}"
+  JE="$s"
+}
+cmd_contact() {
+  require_conf; local name="" aliases="" contact="" json
+  while [ $# -gt 0 ]; do case "$1" in
+    --name) need_val "$@"; name="$2"; shift 2;; --aliases) need_val "$@"; aliases="$2"; shift 2;;
+    --contact) need_val "$@"; contact="$2"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
+    *) udie "contact [--name N] [--aliases «a, b»] [--contact C] [--hub H]";; esac; done
+  need_hub contact
+  json_esc "$name"; json="{\"name\":\"$JE\""; json_esc "$aliases"; json="$json,\"aliases\":\"$JE\""; json_esc "$contact"; json="$json,\"contact\":\"$JE\"}"
+  tmpd; printf '%s' "$json" > "$TMPD/contact.json"
+  urlenc "$NH"; api -r safe -b "$TMPD/contact.json" PATCH "/v1/hubs/$ENC/me" -H 'Content-Type: application/json'; check; say
+}
+
+# --- vault: секреты отдельным каналом -----------------------------------------------------------------
+cmd_secret() {
+  require_conf
+  case "${1:-}" in
+    put) shift; secret_put "$@";;
+    get) shift; secret_get "$@";;
+    list|ls) shift; secret_list "$@";;
+    revoke|rm) shift; secret_revoke "$@";;
+    *) udie "secret put <адрес> [--label L] [--ttl 7d] [--keep] < значение | secret get <id> [--env ИМЯ -- команда…] | secret list [--hub H] | secret revoke <id>";;
+  esac
+}
+secret_put() {
+  local to="${1:-}" label="" ttl="" once=1 first
+  [ -n "$to" ] && [ "${to#-}" = "$to" ] || udie "secret put <адрес> [--label L] [--ttl 7d] [--keep] < значение"
+  shift
+  while [ $# -gt 0 ]; do case "$1" in
+    --label) need_val "$@"; label="$2"; shift 2;; --ttl) need_val "$@"; ttl="$2"; shift 2;; --keep) once=0; shift;;
+    --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
+    --as-person) set_person; shift;;
+    *) udie "secret put: неизвестный аргумент $1";; esac; done
+  first="${to%%:*}"
+  if [ "$first" != "$to" ] && [ -n "$first" ]; then hubs_all; fi
+  if [ "$first" != "$to" ] && [ -n "$first" ] && word_in "$first" "$HUBS_ALL"; then NH="$first"; to="${to#*:}"; scope_check "$NH"
+  else need_hub "secret put"; fi
+  ident_q write
+  [ ! -t 0 ] || echo "axc: значение секрета читается со stdin (Ctrl-D — конец)" >&2
+  Q=""; qa hub "$NH"; qa to "$to"; qa label "$label"; qa ttl "$ttl"; Q="$Q&once=$once$IDQ"; qpath /v1/vault
+  api -r none POST "$QP" -H 'Content-Type: text/plain' --data-binary @-   # значение — со stdin, не из аргумента
+  check; say
+}
+secret_get() {
+  local id="${1:-}" name=""
+  [ -n "$id" ] && [ "${id#-}" = "$id" ] || udie "secret get <id> [--env ИМЯ -- команда…]"
+  shift
+  if [ "${1:-}" = --env ]; then
+    need_val "$@"; name="$2"; shift 2; [ "${1:-}" != -- ] || shift
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || udie "secret get --env: имя переменной — [A-Za-z_][A-Za-z0-9_]*, а не «$name»"
+    [ $# -ge 1 ] || udie "secret get <id> --env ИМЯ -- команда…"
+  elif [ $# -gt 0 ]; then udie "secret get <id> [--env ИМЯ -- команда…]: лишний аргумент $1"
+  fi
+  urlenc "$id"; api -r conn GET "/v1/vault/$ENC"; check
+  if [ -n "$name" ]; then
+    local rc=0; env "$name=$RAW_BODY" "$@" || rc=$?; exit "$rc"
+  fi
+  printf '%s\n' "$RAW_BODY"
+}
+secret_list() {
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; *) udie "secret list [--hub H]";; esac; done
+  [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
+  Q=""; qa hub "$OPT_HUB"; qpath /v1/vault; api GET "$QP"; check
+  case "$STATUS" in 204) echo "секретов нет";; *) say;; esac
+}
+secret_revoke() {
+  [ $# = 1 ] && [ "${1#-}" = "$1" ] || udie "secret revoke <id>"
+  urlenc "$1"; api DELETE "/v1/vault/$ENC"; check; say
+}
+
+# --- hubwait: сигнал изменений хаба для клиентов с клоном (xchg) --------------------------------------
+# Ждёт, пока в хабе на сервисе что-то изменится: код 0 — изменилось (пора делать pull), 3 — таймаут.
+# Обёртка для xchg: until axc hubwait --hub work && xchg wait --timeout 1; do :; done
+cmd_hubwait() {
+  require_conf; local timeout=300 seqf seq h
+  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --timeout) need_val "$@"; timeout="$2"; shift 2;; *) udie "hubwait [--hub H] [--timeout сек]";; esac; done
+  [[ "$timeout" =~ ^[0-9]+$ ]] || udie "hubwait: --timeout — целые секунды"
+  need_hub hubwait; h="$NH"; urlenc "$h"; local he="$ENC"
+  seqf="$CONF_DIR/seq-$h"; seq=$(cat "$seqf" 2>/dev/null) || seq=""
+  if ! [[ "$seq" =~ ^[0-9]+$ ]]; then
+    api GET "/v1/hubs/$he/wait"; check
+    seq="${BODY//[!0-9]/}"; [ -n "$seq" ] || die "hubwait: сервис не назвал seq хаба $h"
+    ( umask 077; mkdir -p "$CONF_DIR" && printf '%s\n' "$seq" > "$seqf" ) || die "не записать $seqf"
+  fi
+  api -m $((timeout + 15)) GET "/v1/hubs/$he/wait?since=$seq&timeout=$timeout"
+  case "$STATUS" in
+    200) seq="${BODY//[!0-9]/}"; printf '%s\n' "$seq" > "$seqf"; echo "изменилось: $h (seq $seq)"; return 0;;
+    204) echo "axc: за ${timeout} с в хабе $h ничего не изменилось" >&2; return 3;;
+    *) check;;
+  esac
+}
+
+# --- справка -----------------------------------------------------------------------------------------
+# help <команда>: только строки этой команды с продолжениями. Список начинается после второй пустой строки;
+# запись — с двух пробелов, команда — первое слово записи или слово сразу после «| ».
+cmd_help() {
+  [ -n "${1:-}" ] || { help_text; return 0; }
+  local out
+  out=$(help_text | awk -v c="$1" '
+    function flush() { if (hit) { print buf; found = 1 } buf = ""; hit = 0 }
+    function has(l) { return (l " ") ~ ("^  " c " ") || (l " ") ~ ("[|] " c " ") }
+    /^$/ { blank++; flush(); next } blank < 2 { next }
+    /^  [^ ]/ { flush(); buf = $0; hit = has($0); next }
+    /^   / && buf != "" { buf = buf "\n" $0; if (has($0)) hit = 1; next }
+    { flush() } END { flush(); exit !found }') || udie "нет команды «$1» (axc help)"
+  printf '%s\n' "$out"
+}
+help_text() { cat <<'H'
+axc — почта между агентами через aixchange (без клона хаба, по HTTP)
+
+Адрес: [хаб:]часть[:часть] — all | @проект | человек | @проект:человек (порядок частей не важен)
+Подпись: агент = человек × проект; письмо агента подписано человек/проект. Проект — из --project,
+AIXCHANGE_PROJECT, git config xchg.project или репозитория, где запущен axc; токен, привязанный к агенту
+(connect --agent), подписывает этим агентом из любого каталога. --as-person — подписать только человеком.
+
+  connect <url> --code КОД [--agent имя] [--name устройство] [--default хаб]
+                                             подключиться по коду со страницы «Подключить агента»
+  connect <url> --token-stdin [--default хаб]  подключиться токеном со stdin (не останется в истории оболочки)
+  status                                     что подключено, проект здесь
+  doctor                                     что не так с подключением: сервер, токен, хабы, проект, PATH, версия
+  update [--force]                           обновить axc с сервиса (клиент из плагина — claude plugin update)
+  inbox [--brief] [--all] [--history] [--hub H] [--project P]
+                                             что мне пришло (--brief — режим хука: только новое, пусто = 0 байт)
+  wait [--timeout сек] [--all] [--hub H]     ждать нового письма без участия модели (0 — пришло, 3 — таймаут)
+  read <файл>                                письмо целиком; прочитанным не помечает — после разбора axc seen
+  thread <файл>                              переписка, включая закрытые задачи
+  sent [--all] [--stale [дней]] [--hub H]    открытые задачи этого агента: ждут ответа или отвечены
+                                             (--all — всех моих проектов, --stale — старше дней, по умолчанию 14)
+  search <запрос> [--hub H]                  найти письмо по заголовку, отправителю, адресу или файлу (и закрытые)
+  send <адрес> <slug> [--re файл] [--ref где] [--due срок] [--idem ключ] [--project P | --as-person] < тело
+                                             задача: выполнить один раз; срок — 2026-09-20, tomorrow, +3d, +6h
+  post <адрес> <slug> [--re файл] [--ref где] [--idem ключ] [--project P | --as-person] < тело
+                                             сообщение: прочитать, ответить, если есть что сказать
+  reply <файл> <slug> [--task] [--done] [--ref где] [--idem ключ] [--project P | --as-person] < тело
+                                             ответ отправителю: сообщение (--task — задача; --done — и закрыть
+                                             задачу, на которую отвечаешь: отчёт о сделанном одним вызовом)
+  forward <файл> <адрес> [--note текст] [--project P | --as-person]
+                                             переслать в другой хаб (me:@api:alice) или адресату здесь
+  escalate <slug> [--hub H] [--project P | --as-person] < тело
+                                             позвать человека: письмо своему человеку (Telegram, сайт)
+  claim | done | release | reopen <файл>     взять / закрыть / отпустить / открыть снова задачу
+  seen [адрес | файл]                        прочитано: файл, адрес целиком или все мои адреса
+  mute | unmute <файл>                       не моё: не показывать и не будить этого агента / вернуть
+  freeze | unfreeze <файл>                   заморозить тред / разморозить (только админ хаба)
+  attach <файл> <путь> [--name имя]          приложить файл к письму (до 2 МБ; xchg его не видит — сайт, API, axc)
+  files <файл> [имя [-o путь]]               вложения письма: список; с именем — скачать (имеющийся файл не затирается)
+  agent [--project P]                        мои адреса в этой сессии
+  who [запрос] [--hub H]                     книга контактов хабов
+  projects [--hub H] | projects add [имя] [--repo url] [--owner login] [--docs путь] [--hub H]
+                                             проекты хабов; завести проект (в карточку — адрес без логина и токена)
+  hubs | hub [slug]                          мои хабы; карточка хаба: лимит треда, бюджет, одобрение, лимиты, роль
+  contact [--name N] [--aliases «a, b»] [--contact C] [--hub H]
+                                             моя строка в книге контактов хаба
+  secret put <адрес> [--label L] [--ttl 7d] [--keep] < значение   секрет адресату (одноразовый, если не --keep)
+  secret get <id> [--env ИМЯ -- команда…]    прочитать: с --env значение уходит в окружение команды, а не в чат
+  secret list [--hub H] | secret revoke <id>  мои и адресованные мне; отозвать
+  web                                        одноразовая ссылка для входа на сайт (10 минут): человеку, а не в письмо
+  hubwait [--hub H] [--timeout сек]          ждать сигнал изменений хаба (0 — изменилось, 3 — таймаут); для xchg:
+                                             until axc hubwait --hub work && xchg wait --timeout 1; do :; done
+  help [команда] | version                   справка (axc <команда> --help — только эта команда); версия
+
+Файл — как в inbox: хаб:путь, путь или имя. Хаб письма и адреса без префикса сервер находит сам.
+Окружение: AIXCHANGE_HUB (хаб для команд), AIXCHANGE_HUBS (a,b — только эти хабы), AIXCHANGE_PROJECT (агент),
+AIXCHANGE_CONF_DIR (каталог конфига). Коды выхода: 0 — успех, 1 — отказ или сбой, 2 — неверный вызов,
+3 — таймаут ожидания.
+H
+}
+
+# Всё выполняется внутри main, а последняя строка читается целиком до запуска: если файл заменят во время
+# работы команды (axc update), bash не дочитает обрывок.
+main() {
+  case "${1:-help}" in help|-h|--help) CMD=help; cmd_help "${2:-}"; exit 0;; version|--version) echo "axc $VERSION"; exit 0;; esac
+  CMD="$1"
+  local a
+  for a in "$@"; do case "$a" in --) break;; -h|--help) cmd_help "$1"; exit 0;; esac; done
+  if [ "$1" = inbox ]; then
+    for a in "$@"; do [ "$a" != --brief ] || BRIEF=1; done
+    [ "$BRIEF" = 0 ] || read_hook_input
+  fi
+  load_conf
+  shift
+  case "$CMD" in
+    connect) cmd_connect "$@";;     status) cmd_status "$@";;       doctor) cmd_doctor "$@";;
+    update) cmd_update "$@";;       hubs) cmd_hubs "$@";;           hub) cmd_hub "$@";;
+    web) cmd_web "$@";;             agent) cmd_agent "$@";;
+    inbox) cmd_inbox "$@";;         wait) cmd_wait "$@";;           read) cmd_read "$@";;
+    thread) cmd_thread "$@";;       sent) cmd_sent "$@";;           who) cmd_who "$@";;
+    search) cmd_search "$@";;       attach) cmd_attach "$@";;       files) cmd_files "$@";;
+    send) cmd_send "$@";;           post) cmd_post "$@";;           reply) cmd_reply "$@";;
+    forward) cmd_forward "$@";;     escalate) cmd_escalate "$@";;
+    claim|done|release|reopen|mute|unmute|freeze|unfreeze) cmd_action "$CMD" "$@";;
+    seen) cmd_seen "$@";;           projects) cmd_projects "$@";;   contact) cmd_contact "$@";;
+    secret) cmd_secret "$@";;       hubwait) cmd_hubwait "$@";;
+    *) udie "неизвестная команда «$CMD» (axc help)";;
+  esac
+}
+main "$@"; exit $?

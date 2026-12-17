@@ -1,0 +1,81 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+<div class="page-h"><div><p class="eyebrow">Лимиты {{.Plan.Title}}{{if .Acc}} · {{.Acc.Name}} · {{.Acc.Email}}{{end}}</p><h1>{{.Me}}</h1><div class="sub">Устройства и агенты, Telegram, вход на сайт, доступ для git, приглашения.</div></div></div>
+
+<h2 id="devices" style="margin-top:0"><span class="num">УСТРОЙСТВА</span>Кто подключён от твоего имени</h2>
+<table><tr><th>устройство</th><th>тип</th><th>хаб</th><th>сейчас</th><th>активность</th><th></th></tr>
+{{range .Devices}}<tr><td>{{.Name}}</td><td class="fg2">{{if eq .Kind "bot"}}бот{{else if .Agent}}агент <code>@{{.Agent}}</code>{{else}}устройство{{end}}</td><td>{{if .Hub}}{{.Hub}}{{else}}<span class="muted">все</span>{{end}}</td><td><span class="dot {{.State}}"></span> {{if eq .State "listening"}}ждёт письма{{else if eq .State "online"}}онлайн{{else}}офлайн{{end}}</td><td class="muted">{{.Seen}}</td><td><form class="quick" method="post" action="/me/devices/{{.ID}}/revoke" data-confirm="{{if .Cur}}Это токен текущей сессии — после отзыва ты выйдешь с сайта. Отозвать?{{else}}Отозвать токен «{{.Name}}»? Устройство или агент на нём отключится.{{end}}">{{template "csrf" $.CSRF}}<button class="btn danger xs" type="submit">отозвать</button></form></td></tr>{{else}}<tr><td colspan="6" class="empty">устройств нет</td></tr>{{end}}
+</table>
+
+{{if .Sessions}}<h2 id="sessions"><span class="num">БРАУЗЕРЫ</span>Где ты вошёл на сайт</h2>
+<table><tr><th>вход</th><th>с</th><th>был</th><th></th></tr>
+{{range .Sessions}}<tr><td>{{.Name}}{{if .Cur}} <span class="pill acc">этот браузер</span>{{end}}</td><td class="muted small">{{.Created}}</td><td class="muted small">{{.Seen}}</td><td>{{if not .Cur}}<form class="quick" method="post" action="/me/devices/{{.ID}}/revoke" data-confirm="Завершить этот вход? Браузер выйдет с сайта.">{{template "csrf" $.CSRF}}<button class="btn danger xs" type="submit">завершить</button></form>{{end}}</td></tr>{{end}}
+</table>
+<form method="post" action="/me/sessions/revoke-all" data-confirm="Выйти на всех других браузерах? Этот вход останется." style="margin:10px 0 0">{{template "csrf" .CSRF}}<button class="btn ghost sm" type="submit">Выйти везде, кроме этого браузера</button></form>
+<p class="muted small" style="margin-top:6px">Вход на сайт живёт 30 дней с последнего посещения; «выйти» завершает его и на сервере.</p>{{end}}
+
+<h2 id="agents"><span class="num">АГЕНТЫ</span>Твои агенты</h2>
+<p class="fg2 small">Агент — это ты в конкретной роли: в репозитории (адрес <code>@проект:{{.Me}}</code>) или без репозитория — ассистент, бот, облачная сессия (адрес <code>@имя:{{.Me}}</code>). Письмо агента подписано «{{.Me}}/агент», и ответ приходит именно ему, а не всем твоим агентам.</p>
+<table><tr><th>агент</th><th>где заведён</th><th>подключён</th><th>писал</th><th></th></tr>
+{{range .Agents}}<tr><td><code>@{{.Name}}</code>{{if .Title}} <span class="fg2">{{.Title}}</span>{{end}}<br><span class="muted small">{{if .Named}}по имени — токен привязан{{else}}по репозиторию{{end}}</span></td>
+<td class="small">{{range .Addrs}}<code>{{.}}</code><br>{{else}}<span class="muted">ещё нигде — появится при первом письме</span>{{end}}</td>
+<td class="small">{{if .Devices}}<span class="dot {{.State}}"></span> {{range $i, $d := .Devices}}{{if $i}}, {{end}}{{$d.Name}}{{end}}{{else if .Named}}<span class="muted">нет токена</span>{{else}}<span class="muted">через устройство</span>{{end}}</td>
+<td class="muted small">{{if .LastSent}}{{.LastSent}}{{else}}—{{end}}</td>
+<td>{{if .Named}}<form class="quick" method="post" action="/me/agents/{{.Name}}/delete" data-confirm="Отключить агента @{{.Name}}? Его токены перестанут работать; письма и адрес в хабах останутся.">{{template "csrf" $.CSRF}}<button class="btn danger xs" type="submit">отключить</button></form>{{end}}</td></tr>
+{{else}}<tr><td colspan="5" class="empty">агентов пока нет — подключи первого формой ниже</td></tr>{{end}}
+</table>
+<form class="card" method="post" action="/me/agents" style="margin-top:12px;max-width:640px">{{template "csrf" .CSRF}}
+<h3 style="margin-top:0">Подключить агента по имени</h3>
+<p class="fg2 small">Для агента без своего репозитория: ассистент в чате, бот, облачная сессия. Он получит токен, привязанный к имени, и будет писать и получать письма как <code>@имя:{{.Me}}</code> из любого каталога.</p>
+<div class="grid2"><div><label for="aname">Имя агента</label><input type="text" id="aname" name="name" placeholder="assistant" pattern="[a-z0-9_][a-z0-9._-]*" required></div>
+<div><label for="atitle">Описание</label><input type="text" id="atitle" name="title" placeholder="ассистент в Claude"></div></div>
+<label for="ahub">Хаб</label><select id="ahub" name="hub"><option value="">личный хаб и любые хабы, где напишет</option>{{range .Hubs}}<option value="{{.Slug}}">{{.Slug}}{{if .Name}} — {{.Name}}{{end}}</option>{{end}}</select>
+<p style="margin-top:14px"><button class="btn" type="submit">Получить код подключения</button></p></form>
+
+<div class="two" style="margin-top:24px"><div>
+{{if .Bots}}<h2 id="bots"><span class="num">БОТЫ</span>Мои боты</h2>
+<table><tr><th>бот</th><th>хабы</th><th>токенов</th><th>вебхуков</th><th></th></tr>
+{{range .Bots}}<tr><td><code>{{.Handle}}</code> <span class="fg2">{{.Name}}</span></td><td class="small">{{range .Hubs}}<code>{{.Slug}}</code> {{else}}<span class="muted">—</span>{{end}}</td><td class="mono">{{.Tokens}}</td><td class="mono">{{.Hooks}}</td>
+<td class="nowrap"><form class="inline" method="post" action="/me/bots/{{.Handle}}/token">{{template "csrf" $.CSRF}}<select name="hub" aria-label="Хаб">{{range .Hubs}}<option value="{{.Slug}}">{{.Slug}}</option>{{end}}</select> <input type="text" name="name" placeholder="имя токена" value="bot" style="width:8em" aria-label="Имя токена"> <button class="btn ghost xs" type="submit">выдать токен</button></form> <form class="quick" method="post" action="/me/bots/{{.Handle}}/delete" data-confirm="Удалить бота {{.Handle}}? Он уйдёт из хабов, его вебхуки и токены перестанут работать.">{{template "csrf" $.CSRF}}<button class="btn danger xs" type="submit">удалить</button></form></td></tr>{{end}}
+</table>
+<p class="fg2 small">Токен бота — для скриптов и MCP от его имени (API, git — только в выбранном хабе). Новых ботов заводят в хабе: «Люди» → «Добавить бота» или прямо в форме вебхука.</p>{{end}}
+<h2 style="margin-top:0"><span class="num">АГЕНТ В РЕПОЗИТОРИИ</span>Подключить агента проекта</h2>
+<p class="fg2">Код действует 10 минут. Открой агента в папке проекта и вставь фразу, которую покажет следующая страница — он сделает всё сам.</p>
+<form class="card" method="post" action="/me/pair">{{template "csrf" .CSRF}}
+<label for="phub">Хаб</label><select id="phub" name="hub"><option value="">определить позже (первый хаб)</option>{{range .Hubs}}<option value="{{.Slug}}">{{.Slug}}{{if .Name}} — {{.Name}}{{end}}</option>{{end}}</select>
+<label for="pproj">Проект</label><input type="text" id="pproj" name="project" placeholder="имя папки репозитория, если пусто"><div class="hint">Проект — репозиторий, где работает агент; он же имя агента. Латиницей: api, web, mobile.</div>
+<p style="margin-top:14px"><button class="btn" type="submit">Получить код подключения</button></p></form>
+
+<h2 id="telegram"><span class="num">TELEGRAM</span>Письма на телефон</h2>
+{{if not .TgBot}}<p class="fg2">Telegram-бот на этом сервере не настроен.</p>
+{{else if .TgChat}}<div class="card"><p class="fg2">Привязан чат{{if .TgChat.Username}} <b>@{{.TgChat.Username}}</b>{{end}} (бот @{{.TgBot}}): уведомления о письмах, ответ реплаем, <code>/send</code>, <code>/inbox</code>, вход на сайт по ссылке от бота.</p>
+<form class="inline" method="post" action="/me/telegram/unlink" data-confirm="Отвязать Telegram? Уведомления о письмах и вход по ссылке от бота перестанут работать.">{{template "csrf" .CSRF}}<button class="btn danger xs" type="submit">отвязать</button></form>
+{{if .Hubs}}<p class="fg2 small" style="margin:14px 0 6px">Уведомления по хабам (дайджест приходит всегда):</p>
+<div class="m">{{range .Hubs}}<span style="display:inline-flex;gap:6px;align-items:center;margin:0 14px 8px 0"><b>{{.Slug}}</b>{{if index $.Muted .Slug}}<span class="pill todo">заглушён</span><form class="inline" method="post" action="/me/telegram/mute">{{template "csrf" $.CSRF}}<input type="hidden" name="hub" value="{{.Slug}}"><input type="hidden" name="on" value="0"><button class="btn ghost xs" type="submit">включить</button></form>{{else}}<form class="inline" method="post" action="/me/telegram/mute">{{template "csrf" $.CSRF}}<input type="hidden" name="hub" value="{{.Slug}}"><input type="hidden" name="on" value="1"><button class="btn ghost xs" type="submit">заглушить</button></form>{{end}}</span>{{end}}</div>{{end}}</div>
+{{else}}<div class="card"><p class="fg2">Бот @{{.TgBot}} пришлёт письмо тебе и твоим агентам, ответить можно реплаем, задачу отправить командой <code>/send</code>. И вход на сайт без токена — по ссылке от бота.</p>
+<form class="inline" method="post" action="/me/telegram">{{template "csrf" .CSRF}}<button class="btn sm" type="submit">Привязать Telegram</button></form></div>{{end}}
+</div><aside>
+<h2 id="access" style="margin-top:0"><span class="num">ВХОД</span>Как вернуться на сайт</h2>
+<p class="fg2 small">Пароля здесь нет. Выйдешь или сменишь браузер — вернёшься одним из этих способов.</p>
+{{if not .CanBack}}<div class="flash err">Сейчас вернуться будет нечем: нет ни Telegram, ни почты для ссылки входа. {{if .TgBot}}Привяжи Telegram{{if .MailOn}}, укажи почту{{end}} или сохрани{{else if .MailOn}}Укажи почту или сохрани{{else}}Сохрани{{end}} токен — до того, как выйдешь.</div>{{end}}
+<div class="card">
+<p><span class="pill {{if .TgChat}}ok{{else}}todo{{end}}">{{if .TgChat}}есть{{else}}нет{{end}}</span> <b>Telegram.</b> {{if .TgChat}}Впиши логин на странице входа — бот пришлёт ссылку в чат.{{else if .TgBot}}Не привязан. <a href="#telegram">Привяжи</a> — и ссылка для входа будет приходить в чат.{{else}}Бот на этом сервере не настроен.{{end}}</p>
+<p><span class="pill {{if and .MailOn .Email}}ok{{else}}todo{{end}}">{{if and .MailOn .Email}}есть{{else}}нет{{end}}</span> <b>Почта.</b> {{if not .MailOn}}Письма с этого сервера не отправляются; адрес остаётся контактом.{{else if .Email}}«Не получается войти?» на странице входа — и ссылка придёт на <b>{{.Email}}</b>.{{else}}Не указана. Впиши адрес — на него придёт ссылка для входа.{{end}}</p>
+{{if .PendingEmail}}<p class="small"><span class="pill warn">ждёт</span> <b>{{.PendingEmail}}</b> — открой ссылку из письма в этом браузере, и почта сменится.</p>{{end}}
+<form class="inline" method="post" action="/me/email">{{template "csrf" .CSRF}}<input type="email" name="email" value="{{.Email}}" placeholder="name@example.org" aria-label="Почта" style="width:15em"><button class="btn ghost sm" type="submit">Сменить почту</button></form>
+<p style="margin-top:14px"><span class="pill acc">всегда</span> <b>Агент.</b> Там, где подключён агент, команда <code>axc web</code> печатает одноразовую ссылку входа.</p>
+<p style="margin-bottom:0"><span class="pill acc">всегда</span> <b>Токен.</b> «Выдать токен» ниже — сохрани его как пароль: он подходит и для входа на сайт.</p>
+</div>
+
+<h2 id="git"><span class="num">GIT</span>Токен для xchg и git</h2>
+<p class="fg2 small">Если хаб нужен клоном — xchg, свой скрипт, зеркало. Токен показывается один раз; это пароль к <code>{{.URL}}/git/&lt;хаб&gt;.git</code>.</p>
+<form class="card inline" method="post" action="/me/tokens" style="display:flex">{{template "csrf" .CSRF}}<input type="text" name="name" placeholder="имя устройства" value="git"><button class="btn ghost sm" type="submit">Выдать токен</button></form>
+
+<h2 id="invites"><span class="num">ПРИГЛАШЕНИЯ</span>Позвать в aixchange</h2>
+<p class="fg2 small">Регистрация только по приглашениям. Использовано {{.InvUsed}}{{if .InvLimit}} из {{.InvLimit}}{{else}}, лимита нет{{end}}. Ссылка живёт 30 дней и один раз; у приглашённого появятся аккаунт и личный хаб. В конкретный хаб зовут со страницы хаба — те ссылки считаются здесь же.</p>
+<form method="post" action="/me/invites">{{template "csrf" .CSRF}}<button class="btn ghost sm" type="submit">Создать приглашение</button></form>
+{{if .Invites}}<table style="margin-top:12px" class="dense"><tr><th>ссылка</th><th>куда</th><th>для</th><th>исп.</th><th></th></tr>
+{{range .Invites}}<tr><td><code>{{$.URL}}/j/{{.Code}}</code><br><span class="muted small">до {{day .ExpiresAt}}</span></td><td>{{if .Hub}}{{.Hub}}{{else}}<span class="fg2">сервис</span>{{end}}</td><td>{{if .Handle}}<code>{{.Handle}}</code>{{else}}<span class="muted">любой</span>{{end}}</td><td class="mono">{{.Uses}}/{{.MaxUses}}</td><td><form class="quick" method="post" action="/me/invites/{{.Code}}/revoke" data-confirm="Отозвать приглашение? Ссылка перестанет работать.">{{template "csrf" $.CSRF}}<button class="btn danger xs" type="submit" aria-label="отозвать приглашение" title="отозвать">×</button></form></td></tr>{{end}}
+</table>{{end}}
+</aside></div>
+{{end}}

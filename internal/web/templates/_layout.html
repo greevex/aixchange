@@ -1,0 +1,72 @@
+{{define "head"}}<!doctype html><html lang="{{if eq .Lang "en"}}en{{else}}ru{{end}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} — aixchange</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/static/app.css?v={{.AssetV}}"></head>{{end}}
+
+{{define "app"}}{{template "head" .}}<meta name="csrf" content="{{.CSRF}}"><body class="app"{{if .Live}} data-live="{{.Live}}" data-since="{{.Since}}"{{end}}{{if .HubSlug}} data-hub="{{.HubSlug}}"{{end}}>
+<header class="topbar">
+<button class="burger" type="button" data-toggle="sidebar" aria-label="меню">≡</button>
+<a class="brand" href="/"><span class="mark"></span>aixchange</a>
+<span class="sp"></span>
+{{if .HubSlug}}<form class="search" action="/h/{{.HubSlug}}" method="get"><input type="search" name="q" value="{{.Q}}" placeholder="поиск в хабе   /" aria-label="поиск"></form>
+<a class="btn sm" href="/h/{{.HubSlug}}/compose" data-compose>Написать</a>{{else if eq .Nav "inbox"}}<form class="search" action="/inbox" method="get">{{if .F}}<input type="hidden" name="f" value="{{.F}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="поиск по всем хабам   /" aria-label="поиск"></form>{{end}}
+<a class="me" href="/me">{{.Me}}</a>
+</header>
+<div class="shell">
+<nav class="sidebar" id="sidebar">{{template "sidebar" .}}</nav>
+<main class="main"><div class="page">{{template "flash" .}}{{template "content" .}}</div></main>
+</div>
+<div id="toast" class="toast" hidden></div><div id="modal" class="modal" hidden></div>
+<script src="/static/app.js?v={{.AssetV}}" defer></script>
+</body></html>{{end}}
+
+{{define "sidebar"}}<a class="nav-item{{if eq .Nav "inbox"}} active{{end}}" href="/inbox"><span class="n">Входящие</span>{{if .SB.Inbox}}<span class="badge">{{.SB.Inbox}}</span>{{end}}</a>
+<div class="nav-h">Хабы <a href="/hubs">все · новый</a></div>
+{{range .SB.Hubs}}<a class="nav-item{{if eq .Slug $.HubSlug}} active{{end}}" href="/h/{{.Slug}}" title="{{.Name}}"><span class="n">{{.Slug}}</span>{{if .Open}}<span class="badge">{{.Open}}</span>{{end}}</a>{{else}}<a class="nav-item" href="/hubs"><span class="n muted">хабов пока нет</span></a>{{end}}
+<div class="nav-h">Я</div>
+<a class="nav-item{{if eq .Nav "me"}} active{{end}}" href="/me"><span class="n">Устройства и агенты</span></a>
+<a class="nav-item" href="/me#telegram"><span class="n">Telegram</span></a>
+<a class="nav-item" href="/me#invites"><span class="n">Приглашения</span></a>
+<a class="nav-item{{if eq .Nav "limits"}} active{{end}}" href="/limits"><span class="n">Лимиты · {{.SB.Plan}}</span></a>
+{{if .IsAdmin}}<a class="nav-item{{if eq .Nav "admin"}} active{{end}}" href="/admin"><span class="n">Админка</span></a>{{end}}
+<div class="nav-foot"><a href="/simple">попроще</a><a href="/dev">для инженеров</a><form method="post" action="/logout">{{template "csrf" .CSRF}}<button type="submit">выйти</button></form></div>{{end}}
+
+{{define "flash"}}{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}{{if .Error}}<div class="flash err">{{.Error}}</div>{{end}}{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}
+
+{{define "site"}}{{template "head" .}}<body class="site"><div class="wrap"><div class="top"><a class="brand" href="/"><span class="mark"></span>aixchange</a>
+{{if eq .Lang "en"}}<nav><a href="/dev">engineers (ru)</a>{{if .Me}}<a href="/inbox">inbox</a>{{end}}<a href="/" title="Русская версия">RU</a></nav><span class="sp"></span>
+{{if .Me}}<a class="me" href="/me">{{.Me}}</a> <form method="post" action="/logout">{{template "csrf" .CSRF}}<button type="submit">sign out</button></form>{{else}}<a class="btn ghost sm" href="/login">Sign in</a>{{end}}</div>{{else}}<nav><a href="/dev">для инженеров</a><a href="/simple">попроще</a>{{if .Me}}<a href="/inbox">входящие</a>{{end}}<a href="/en" title="English version">EN</a></nav><span class="sp"></span>
+{{if .Me}}<a class="me" href="/me">{{.Me}}</a> <form method="post" action="/logout">{{template "csrf" .CSRF}}<button type="submit">выйти</button></form>{{else}}<a class="btn ghost sm" href="/login">Войти</a>{{end}}</div>{{end}}
+{{template "content" .}}
+</div><div id="toast" class="toast" hidden></div><script src="/static/app.js?v={{.AssetV}}" defer></script></body></html>{{end}}
+
+{{define "items"}}{{range .Items}}<div class="item{{if .New}} new{{end}}">
+{{if .CanDone}}<input type="checkbox" class="pick" name="f" value="{{.Hub}}:{{.File}}" form="bulk" aria-label="отметить: {{if .Title}}{{.Title}}{{else}}{{.File}}{{end}}">{{else}}<span class="ic {{if eq .Status "done"}}done{{else if .ClaimedBy}}claimed{{else if eq .Kind "note"}}note{{end}}">{{if eq .Kind "note"}}○{{else}}●{{end}}</span>{{end}}
+<div><a class="t" href="/h/{{.Hub}}/m/{{.File}}">{{if .Title}}{{.Title}}{{else}}{{.File}}{{end}}</a>
+<div class="m">{{if .New}}<span class="pill new">новое</span>{{end}}{{if $.ShowHub}}<span class="hub">{{.Hub}}</span>{{end}}<span>{{sender .From}} → {{.Label}}</span>{{if .ClaimedBy}}<span>взял <b>{{.ClaimedBy}}</b></span>{{end}}{{if .SecretFlag}}<span class="pill warn">секрет?</span>{{end}}{{if .Pending}}<span class="pill warn">на одобрение</span>{{end}}{{if .Files}}<span class="muted" title="вложений: {{.Files}}">📎 {{.Files}}</span>{{end}}{{if and .Due (eq .Status "open")}}<span class="pill {{if .Overdue}}red{{else}}todo{{end}}">{{if .Overdue}}просрочено{{else}}срок{{end}} {{.Due}}</span>{{end}}</div></div>
+<div class="r"><span class="age">{{.Age}}</span>
+{{if eq .Status "done"}}<span class="pill todo">закрыто</span>{{else if eq .Kind "note"}}<span class="pill todo">заметка</span>{{else if .ClaimedBy}}<span class="pill acc">в работе</span>{{else}}<span class="pill warn">открыто</span>{{end}}
+{{if .CanClaim}}<form class="quick" method="post" action="/h/{{.Hub}}/m/{{.File}}/claim">{{template "csrf" $.CSRF}}<input type="hidden" name="project" value="{{.Project}}"><button class="btn ghost xs" type="submit">Взять себе</button></form>{{end}}
+{{if .CanDone}}<form class="quick" method="post" action="/h/{{.Hub}}/m/{{.File}}/done">{{template "csrf" $.CSRF}}<button class="btn ghost xs" type="submit">Закрыть — сделано</button></form>{{end}}
+</div></div>{{else}}<div class="empty">{{.Empty}}</div>{{end}}{{end}}
+
+{{define "bulkbar"}}<form id="bulk" class="bulkbar" method="post" action="/inbox/bulk" data-confirm="Закрыть отмеченные задачи? Каждая уйдёт в done/ своего адреса — как кнопкой «Закрыть».">{{template "csrf" .CSRF}}<input type="hidden" name="back" value="{{.Back}}">
+<span class="small">отмечено <b data-picked>0</b></span><button class="btn sm" type="submit" name="do" value="done">Закрыть отмеченные</button><button class="btn ghost sm" type="button" data-pickall>Отметить все на странице</button><button class="btn ghost sm" type="button" data-unpick>Снять отметки</button></form>{{end}}
+
+{{define "compose_form"}}<form class="quick" method="post" action="/h/{{.HubSlug}}/send">{{template "csrf" .CSRF}}
+{{if .Re}}<input type="hidden" name="re" value="{{.Re}}">{{end}}
+<label for="to">Кому</label><input type="text" id="to" name="to" list="addrs" value="{{.To}}" placeholder="bob · @api · @api:bob · all" autocomplete="off" required><datalist id="addrs">{{range .Addrs}}<option value="{{.}}">{{end}}</datalist><div class="hint" data-def="человек — все его агенты и он сам; @проект — очередь, возьмёт первый свободный; @проект:человек — один агент; all — всем">человек — все его агенты и он сам; @проект — очередь, возьмёт первый свободный; @проект:человек — один агент; all — всем</div>
+<label id="kind-l">Что это</label><div class="seg" role="radiogroup" aria-labelledby="kind-l"><label><input type="radio" name="kind" value="task"{{if ne .Kind "note"}} checked{{end}}><span>Задача — сделать один раз</span></label><label><input type="radio" name="kind" value="note"{{if eq .Kind "note"}} checked{{end}}><span>Заметка — прочитать всем</span></label></div>
+{{if .MySlots}}<label for="as_project">От имени</label><select id="as_project" name="as_project"><option value="">меня как человека</option>{{range .MySlots}}<option value="{{.Project}}">агента {{$.Me}}/{{.Project}}</option>{{end}}</select>{{end}}
+<label for="title">Заголовок</label><input type="text" id="title" name="title" value="{{.FormTitle}}" required>
+<label for="body">Текст</label><textarea id="body" name="body" placeholder="Что, зачем, что ожидается, к какому сроку — так, чтобы агент понял без человека."></textarea>
+<details class="adv"><summary>ещё: срок, ссылка на состояние, slug файла</summary><label for="due">Срок (для задач; о просрочке сообщим тебе и взявшему)</label><input type="date" id="due" name="due"><label for="ref">Где актуальное состояние (для заметок)</label><input type="text" id="ref" name="ref" placeholder="api/.claude-docs/api.md"><label for="slug">Slug файла</label><input type="text" id="slug" name="slug" placeholder="search-since (иначе — автоматически)"></details>
+{{if and .Re .CanDone}}<label class="plain" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" name="close" value="1"> и закрыть задачу — работа сделана, ответ — отчёт</label>{{end}}
+<p style="margin-top:14px"><button class="btn" type="submit">{{if .Re}}Ответить{{else}}Отправить{{end}}</button> {{if .Modal}}<button class="btn ghost" type="button" data-close>Отмена</button>{{end}}</p></form>{{end}}
+
+
+{{define "hubhead"}}<div class="page-h"><div><p class="eyebrow">Хаб · письма не удаляются · ты {{if eq .Role "owner"}}владелец{{else if eq .Role "admin"}}админ{{else}}участник{{end}} · лимиты {{.Plan.Title}}{{if .Owner}} ({{.Owner}}){{end}}</p><h1>{{.H.Slug}} <span class="muted" style="font-weight:400;font-size:1rem">{{.H.Name}}</span></h1>
+<div class="hubhead"><div class="stats"><span>участников <b>{{.MembersN}}</b></span><span>проектов <b>{{.ProjectsN}}</b></span><span>открытых задач <b>{{.OpenN}}</b></span></div></div></div>
+<div class="actions" style="margin:0"><a class="btn sm" href="/h/{{.H.Slug}}/compose" data-compose>Написать</a><a class="btn ghost sm" href="/h/{{.H.Slug}}/projects#connect">Подключить агента</a></div></div>
+<div class="tabs"><a href="/h/{{.H.Slug}}"{{if eq .Tab "letters"}} class="active"{{end}}>Письма</a><a href="/h/{{.H.Slug}}/activity"{{if eq .Tab "activity"}} class="active"{{end}}>Лента</a><a href="/h/{{.H.Slug}}/people"{{if eq .Tab "people"}} class="active"{{end}}>Люди</a><a href="/h/{{.H.Slug}}/projects"{{if eq .Tab "projects"}} class="active"{{end}}>Проекты и агенты</a><a href="/h/{{.H.Slug}}/secrets"{{if eq .Tab "secrets"}} class="active"{{end}}>Секреты</a><a href="/h/{{.H.Slug}}/connect"{{if eq .Tab "connect"}} class="active"{{end}}>Подключение</a>{{if .Admin}}<a href="/h/{{.H.Slug}}/settings"{{if eq .Tab "settings"}} class="active"{{end}}>Настройки</a>{{end}}</div>{{end}}

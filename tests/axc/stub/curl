@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Заглушка curl для tests/axc/run.sh: записывает вызов и отвечает заранее заданным ответом. Сети не трогает.
+#   вызов N → $AXC_T/calls/N.args (аргументы по строке), N.url, N.method, N.stdin (тело), N.K (файл -K)
+#   ответ  ← $AXC_T/resp/N.{code,body,headers,rc}, иначе $AXC_T/resp/default.*; без файлов — 200 и пустое тело.
+#   rc — код выхода curl (7 — нет соединения): тогда ответа нет, -w печатает 000, как настоящий curl.
+set -u
+T="${AXC_T:?AXC_T не задан}"
+n=0; [ ! -f "$T/n" ] || n=$(cat "$T/n")
+n=$((n + 1)); echo "$n" > "$T/n"
+mkdir -p "$T/calls"
+c="$T/calls/$n"
+: > "$c.args"
+for a in "$@"; do printf '%s\n' "$a" >> "$c.args"; done
+
+hdrf="" wfmt="" outf="" method=GET fail=0 body_in="" url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -D) hdrf="$2"; shift 2;;
+    -w) wfmt="$2"; shift 2;;
+    -o) outf="$2"; shift 2;;
+    -K) cp "$2" "$c.K" 2>/dev/null; shift 2;;
+    -X) method="$2"; shift 2;;
+    --data-binary) body_in="$2"; shift 2;;
+    -H|-A|--connect-timeout|--max-time) shift 2;;
+    --*) shift;;
+    -*) case "$1" in *f*) fail=1;; esac; shift;;
+    *) url="$1"; shift;;
+  esac
+done
+printf '%s\n' "$url" > "$c.url"
+printf '%s\n' "$method" > "$c.method"
+case "$body_in" in
+  @-) cat > "$c.stdin";;
+  @*) cp "${body_in#@}" "$c.stdin";;
+  "") ;;
+  *) printf '%s' "$body_in" > "$c.stdin";;
+esac
+
+r="$T/resp/$n"
+[ -e "$r.code" ] || [ -e "$r.rc" ] || [ -e "$r.body" ] || r="$T/resp/default"
+code=200; [ ! -f "$r.code" ] || code=$(cat "$r.code")
+rc=0; [ ! -f "$r.rc" ] || rc=$(cat "$r.rc")
+pat='%{http_code}'
+wout() { local w="${wfmt//\\n/
+}"; w="${w//"$pat"/$1}"; printf '%s' "$w"; }
+
+if [ "$rc" != 0 ]; then
+  [ -z "$wfmt" ] || wout 000
+  echo "curl: ($rc) заглушка: сбой $rc" >&2
+  exit "$rc"
+fi
+if [ -n "$hdrf" ]; then
+  { printf 'HTTP/1.1 %s Stub\r\n' "$code"
+    if [ -f "$r.headers" ]; then while IFS= read -r l || [ -n "$l" ]; do printf '%s\r\n' "$l"; done < "$r.headers"; fi
+    printf '\r\n'; } > "$hdrf"
+fi
+if [ "$fail" = 1 ] && [ "$code" -ge 400 ]; then
+  echo "curl: (22) The requested URL returned error: $code" >&2
+  exit 22
+fi
+if [ -n "$outf" ]; then
+  if [ -f "$r.body" ]; then cat "$r.body" > "$outf"; else : > "$outf"; fi
+elif [ -f "$r.body" ]; then
+  cat "$r.body"
+fi
+[ -z "$wfmt" ] || wout "$code"
+exit 0
