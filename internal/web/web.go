@@ -220,6 +220,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /admin/users/{handle}/login-link", h.adminLoginLink)
 	route("POST /admin/mail/test", h.adminMailTest)
 	route("POST /admin/hubs/{hub}/delete", h.adminHubDelete)
+	route("POST /admin/hubs/{hub}/owner", h.adminHubOwner)
 	route("POST /admin/plans/{name}", h.adminPlan)
 	route("POST /admin/invites/{code}/revoke", h.adminInviteRevoke)
 }
@@ -454,10 +455,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	ip := ratelimit.ClientIP(r)
 	next := safeNext(r.FormValue("next"))
 	back := "/login?next=" + url.QueryEscape(next)
-	if loginLimiter.Blocked(ip) {
-		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
-		return
-	}
+	// лимит считает только неудачи и верный токен не задерживает: 192 случайных бита перебором не взять, а
+	// чужие попытки с того же адреса (офис, прокси) иначе закрыли бы вход всем
 	if !formNonceOK(r) {
 		http.Redirect(w, r, back+"&retry=1", http.StatusSeeOther)
 		return

@@ -30,7 +30,7 @@ import (
 	"github.com/greevex/aixchange/internal/web"
 )
 
-const version = "0.6.1"
+const version = "0.7.0"
 
 // buildRev — ревизия сборки (git-хеш), задаётся при сборке: -ldflags "-X main.buildRev=<хеш>".
 var buildRev = "dev"
@@ -79,11 +79,13 @@ func usage() {
   account create <handle> [--name N] [--email E] [--bot [--owner L]]   аккаунт (или бот без личного хаба)
   account set <handle> [--plan P] [--admin|--no-admin] [--invites N] [--disable|--enable] [--email E]
   account login-link <handle> [--hours 24] [--public-url URL]  одноразовая ссылка входа на сайт — тому, кто потерял доступ
-  account delete <handle> --yes                              удалить аккаунт и его личный хаб (при остановленном serve)
+  account handover <handle> --to <login>                     передать общие хабы и ботов другому человеку (уход, увольнение)
+  account delete <handle> [--to <login>] --yes               удалить аккаунт и его личный хаб (при остановленном serve); --to — сначала передать
   token create <handle> [--name N] [--hub H --bot]           токен устройства (или бота на хаб); печатается один раз
   hub create <slug> --owner <handle> [--name N] [--empty]
   hub add-member <slug> <handle> [--role member|admin]
   hub list | hub show <slug> | hub messages <slug> | hub events <slug> [--since N]
+  hub set-owner <slug> <handle>                              назначить владельца (прежний ушёл или хаб остался без владельца)
   hub delete <slug> --yes                                    удалить хаб целиком (необратимо; при остановленном serve)
   invite create <hub> [--handle L] [--role R] [--uses N] [--days D] [--public-url URL]
   invite list | invite revoke <code>                         живые приглашения / отозвать
@@ -202,7 +204,10 @@ func cmdServe(args []string) error {
 	go disp.Run(context.Background())
 	wh.Register(mux)
 	mux.HandleFunc("GET /metrics", mtr.Handler(svc, os.Getenv("AIXCHANGE_METRICS_TOKEN")))
-	limiter := ratelimit.New(50, 300) // общий лимит по IP: 50 запросов/с, пик 300
+	// Общий лимит: 50 запросов/с, пик 300 — на аккаунт, а без входа — на адрес. За одним адресом бывает весь офис
+	// (или весь мир, если прокси не передаёт адрес клиента): посторонний не должен расходовать лимит своих.
+	limiter := ratelimit.New(50, 300)
+	limiter.Identify = ratelimit.NewIdentifier(svc.Store.TokenOwner, wh.SessionKey).Key
 	handler := reqlog.Middleware(web.SecurityHeaders(limiter.Middleware(bodyLimits(mtr.Middleware(mux)))), ratelimit.ClientIP, logPath)
 	srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	go func() { // раз в сутки: упаковать loose-объекты хабов, стереть отработавшие секреты vault и прочий хлам
@@ -387,9 +392,13 @@ func cmdAccount(args []string) error {
 	if len(args) >= 2 && args[0] == "login-link" {
 		return cmdAccountLoginLink(args[1], args[2:])
 	}
+	if len(args) >= 2 && args[0] == "handover" {
+		return cmdAccountHandover(args[1], args[2:])
+	}
 	if len(args) >= 2 && args[0] == "delete" {
 		fs := flag.NewFlagSet("account delete", flag.ExitOnError)
 		data := dataFlag(fs)
+		to := fs.String("to", "", "сначала передать общие хабы и ботов этому человеку")
 		yes := fs.Bool("yes", false, "подтверждение")
 		_ = fs.Parse(args[2:])
 		if !*yes {
@@ -405,6 +414,11 @@ func cmdAccount(args []string) error {
 			return err
 		}
 		defer closeFn()
+		if *to != "" {
+			if err := printHandover(svc, args[1], *to); err != nil {
+				return err
+			}
+		}
 		if err := svc.DeleteAccount(context.Background(), args[1]); err != nil {
 			return err
 		}
@@ -452,6 +466,38 @@ func firstNonEmptyStr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// cmdAccountHandover — хабы и боты ушедшего человека достаются другому.
+func cmdAccountHandover(handle string, args []string) error {
+	fs := flag.NewFlagSet("account handover", flag.ExitOnError)
+	data := dataFlag(fs)
+	to := fs.String("to", "", "кому передать (логин)")
+	_ = fs.Parse(args)
+	if *to == "" {
+		return fmt.Errorf("account handover <handle> --to <login>")
+	}
+	svc, closeFn, err := openService(*data, "")
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	return printHandover(svc, handle, *to)
+}
+
+func printHandover(svc *hub.Service, from, to string) error {
+	hubs, bots, err := svc.Handover(context.Background(), from, to, "cli")
+	if err != nil {
+		return err
+	}
+	list := func(v []string) string {
+		if len(v) == 0 {
+			return "нет"
+		}
+		return strings.Join(v, ", ")
+	}
+	fmt.Printf("%s → %s: хабы — %s; боты — %s\n", from, to, list(hubs), list(bots))
+	return nil
 }
 
 func cmdAccountSet(handle string, args []string) error {
@@ -517,6 +563,19 @@ func cmdAccountSet(handle string, args []string) error {
 		}
 		_, _ = svc.Store.RevokeLoginLinks(ctx, handle, "email")
 		acc.Email = addr
+	}
+	if *disable {
+		owned, _ := svc.Store.HubsOwned(ctx, handle)
+		bots, _ := svc.Store.ListBots(ctx, handle)
+		n := 0
+		for _, h := range owned {
+			if h != hub.PersonalHub(handle) {
+				n++
+			}
+		}
+		if n+len(bots) > 0 {
+			fmt.Printf("за %s числятся общие хабы (%d) и боты (%d; остановлены вместе с ним): aixchange account handover %s --to <login>\n", handle, n, len(bots), handle)
+		}
 	}
 	fmt.Printf("%s: лимиты %s, админ %v, квота приглашений %d, отключён %v, почта %s\n", handle, acc.Plan, acc.IsAdmin, acc.InviteQuota, acc.Disabled, firstNonEmptyStr(acc.Email, "—"))
 	return nil
@@ -637,6 +696,23 @@ func cmdHub(args []string) error {
 			return err
 		}
 		fmt.Printf("%s в хабе %s (%s)\n", args[2], args[1], *role)
+		return nil
+	case "set-owner":
+		if len(args) < 3 {
+			return fmt.Errorf("hub set-owner <slug> <handle>")
+		}
+		fs := flag.NewFlagSet("hub set-owner", flag.ExitOnError)
+		data := dataFlag(fs)
+		_ = fs.Parse(args[3:])
+		svc, closeFn, err := openService(*data, "")
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+		if err := svc.AssignOwner(ctx, args[1], args[2], "cli"); err != nil {
+			return err
+		}
+		fmt.Printf("%s — владелец хаба %s\n", args[2], args[1])
 		return nil
 	case "delete":
 		if len(args) < 2 {

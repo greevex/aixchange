@@ -30,6 +30,9 @@ type Limiter struct {
 	refill  time.Duration // за сколько пустая корзина наполняется целиком: дольше неактивный ключ помнить незачем
 	buckets map[string]*bucket
 	sweep   time.Time
+
+	// Identify — ключ лимита для Middleware ("" — считать по адресу); задаётся до запуска сервера.
+	Identify func(r *http.Request) string
 }
 
 // New создаёт лимитер: rate событий в секунду, burst — пик.
@@ -162,10 +165,17 @@ func ipKey(ip net.IP) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String()
 }
 
-// Middleware отклоняет запросы сверх лимита по IP кодом 429.
+// Middleware отклоняет запросы сверх лимита кодом 429. Ключ — аккаунт, если его узнал Identify, иначе адрес.
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.Allow(ClientIP(r)) {
+		key := ""
+		if l.Identify != nil {
+			key = l.Identify(r)
+		}
+		if key == "" {
+			key = ClientIP(r)
+		}
+		if !l.Allow(key) {
 			w.Header().Set("Retry-After", "10")
 			http.Error(w, "aixchange: слишком много запросов, подожди немного", http.StatusTooManyRequests)
 			return

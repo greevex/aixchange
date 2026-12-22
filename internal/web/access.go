@@ -85,10 +85,6 @@ const linkGone = "ссылка для входа не подошла, истек
 func (h *Handler) loginLinkPage(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	ip := ratelimit.ClientIP(r)
-	if loginLimiter.Blocked(ip) { // пока лимит неудач исчерпан, не проверяется и верный код
-		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
-		return
-	}
 	l, err := h.svc.Store.PeekLoginLink(r.Context(), code, loginKinds...)
 	if err != nil {
 		if !loginLimiter.Allow(ip) {
@@ -118,10 +114,6 @@ func (h *Handler) loginLinkUse(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	ip := ratelimit.ClientIP(r)
-	if loginLimiter.Blocked(ip) {
-		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
-		return
-	}
 	l, err := h.svc.Store.UseLoginLink(ctx, code, loginKinds...)
 	if err != nil {
 		if !loginLimiter.Allow(ip) {

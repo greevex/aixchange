@@ -227,13 +227,44 @@ func (s *Store) SetAccount(ctx context.Context, handle, plan string, inviteQuota
 	return nil
 }
 
-// AccountDisabled — отключён ли аккаунт (токены тогда не работают).
+// AccountDisabled — отключён ли аккаунт (токены тогда не работают); бот отключён и тогда, когда отключён или
+// удалён его владелец.
 func (s *Store) AccountDisabled(ctx context.Context, handle string) bool {
-	var d sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT disabled_at FROM accounts WHERE handle = ?`, handle).Scan(&d); err != nil {
+	var live bool
+	if err := s.db.QueryRowContext(ctx, `SELECT `+liveAccount+` FROM accounts a WHERE a.handle = ?`, handle).Scan(&live); err != nil {
 		return false
 	}
-	return d.Valid
+	return !live
+}
+
+// SetBotOwner передаёт бота другому человеку.
+func (s *Store) SetBotOwner(ctx context.Context, bot, owner string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE accounts SET bot_owner = ? WHERE handle = ? AND bot_owner != ''`, owner, bot)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("бота %s нет", bot)
+	}
+	return nil
+}
+
+// HubsOwned — хабы, где handle владелец (вместе с личным).
+func (s *Store) HubsOwned(ctx context.Context, handle string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT hub FROM memberships WHERE handle = ? AND role = 'owner' AND left_at IS NULL ORDER BY hub`, handle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 // CountHubsOwned — сколько хабов принадлежит аккаунту.

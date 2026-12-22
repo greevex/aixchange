@@ -747,6 +747,21 @@ run curl -s -b "$ZJ" -o /dev/null -w '%{http_code}' "$WEB/me"; assert_eq "$OUT" 
 run ca "$TA" -X POST -H 'Content-Type: text/markdown' --data-binary $'# Ссылка для Зои\n'"$WEB/login/k/abcdefghijklmnopqrstuvwxyz234567" "$API/hubs/work/messages?to=all&kind=note&slug=leaked-link&ref=x"; assert_contains "$OUT" "отправлено"
 run ca "$TA" "$API/search?q=leaked-link&hub=work&format=json"; assert_contains "$OUT" '"secret_flag":true'; ok "ссылка входа в письме помечается как секрет"
 
+t "уход сотрудника: его бот останавливается, хабы и боты передаются, владелец хаба не пропадает"
+run A account create leaver --name "Уходящий"; run A account create heir --name "Преемник"
+run A account create leaver-bot --bot --owner leaver; run A hub create leaver-hub --owner leaver; run A hub add-member leaver-hub leaver-bot
+TLB=$(A token create leaver-bot --name ci | tail -1)
+run ca "$TLB" "$API/me"; assert_contains "$OUT" "leaver-bot"
+run A account set leaver --disable; assert_contains "$OUT" "account handover leaver --to"
+run curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TLB" "$API/me"; assert_eq "$OUT" 401 "бот отключённого владельца не работает"
+run A account handover leaver --to heir; assert_eq "$RC" 0 "передача дел"; assert_contains "$OUT" "leaver-hub"; assert_contains "$OUT" "leaver-bot"
+run ca "$TLB" "$API/me"; assert_contains "$OUT" "leaver-bot"; ok "переданный бот снова работает"
+run A hub set-owner leaver-hub alice; assert_contains "$OUT" "alice — владелец хаба leaver-hub"
+run curl -s -b "$CJ" -o /dev/null -w '%{http_code}' -d "csrf=$C" -d "to=heir" "$WEB/admin/hubs/leaver-hub/owner"; assert_eq "$OUT" 303 "владелец хаба из админки"
+run A hub show leaver-hub; assert_contains "$OUT" "heir"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "do=delete" "$WEB/admin/users/heir"; assert_contains "$OUT" "владеет хабами: leaver-hub"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "do=handover" -d "to=alice" "$WEB/admin/users/heir"; assert_contains "$OUT" "передано хабов 1, ботов 1"
+
 t "reindex при остановленном сервере: письма на месте, события без коммита переживают пересборку"
 kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true
 run A reindex legacy; assert_eq "$RC" 0 "reindex"; run A hub messages legacy; assert_contains "$OUT" "Историческое письмо"

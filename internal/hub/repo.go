@@ -140,28 +140,143 @@ type Change struct {
 	Hash, OldHash plumbing.Hash
 }
 
-// Changes — изменения между двумя деревьями с точным (по хешу) распознаванием переименований.
+// Changes — чем дерево to отличается от from: добавления, удаления, правки и переносы (тот же blob по другому
+// пути), по возрастанию пути. Спускается только в каталоги с разными хешами, поэтому цена зависит от размера
+// изменения, а не хаба. Переносу достаётся удалённый файл с тем же именем, а если такого нет — первый по пути.
+// Каждый добавленный и удалённый файл попадает в список: на нём стоят правила приёма.
 func Changes(ctx context.Context, from, to *object.Tree) ([]Change, error) {
-	chs, err := object.DiffTreeWithOptions(ctx, from, to, &object.DiffTreeOptions{DetectRenames: true, RenameScore: 100})
-	if err != nil {
+	d := &treeDiff{ctx: ctx}
+	if err := d.walk("", from, to); err != nil {
 		return nil, err
 	}
-	var out []Change
-	for _, c := range chs {
-		fromEmpty, toEmpty := c.From.Name == "", c.To.Name == ""
-		switch {
-		case fromEmpty && !toEmpty:
-			out = append(out, Change{Action: Insert, Path: c.To.Name, Hash: c.To.TreeEntry.Hash})
-		case !fromEmpty && toEmpty:
-			out = append(out, Change{Action: Delete, Path: c.From.Name, OldPath: c.From.Name, OldHash: c.From.TreeEntry.Hash})
-		case c.From.Name != c.To.Name:
-			out = append(out, Change{Action: Rename, Path: c.To.Name, OldPath: c.From.Name, Hash: c.To.TreeEntry.Hash, OldHash: c.From.TreeEntry.Hash})
-		default:
-			out = append(out, Change{Action: Modify, Path: c.To.Name, OldPath: c.From.Name, Hash: c.To.TreeEntry.Hash, OldHash: c.From.TreeEntry.Hash})
+	type key struct {
+		hash plumbing.Hash
+		mode filemode.FileMode
+	}
+	gone := map[key][]int{}
+	for i, f := range d.del {
+		k := key{f.hash, f.mode}
+		gone[k] = append(gone[k], i)
+	}
+	used := make([]bool, len(d.del))
+	pair := make([]int, len(d.ins))
+	for _, sameName := range []bool{true, false} { // сначала переносы с тем же именем файла
+		for i, f := range d.ins {
+			if sameName {
+				pair[i] = -1
+			}
+			if pair[i] >= 0 {
+				continue
+			}
+			for _, k := range gone[key{f.hash, f.mode}] {
+				if !used[k] && (!sameName || baseName(d.del[k].path) == baseName(f.path)) {
+					pair[i], used[k] = k, true
+					break
+				}
+			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	out := d.mod
+	for i, f := range d.ins {
+		if k := pair[i]; k >= 0 {
+			out = append(out, Change{Action: Rename, Path: f.path, OldPath: d.del[k].path, Hash: f.hash, OldHash: f.hash})
+			continue
+		}
+		out = append(out, Change{Action: Insert, Path: f.path, Hash: f.hash})
+	}
+	for k, f := range d.del {
+		if !used[k] {
+			out = append(out, Change{Action: Delete, Path: f.path, OldPath: f.path, OldHash: f.hash})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
+}
+
+func baseName(p string) string { return p[strings.LastIndexByte(p, '/')+1:] }
+
+// treeDiff собирает различия двух деревьев до поиска переносов.
+type treeDiff struct {
+	ctx      context.Context
+	ins, del []diffFile
+	mod      []Change
+}
+
+type diffFile struct {
+	path string
+	hash plumbing.Hash
+	mode filemode.FileMode
+}
+
+// walk сравнивает каталоги a и b (nil — каталога нет). Списки идут в порядке имён git, поэтому результат
+// не зависит от порядка обхода.
+func (d *treeDiff) walk(prefix string, a, b *object.Tree) error {
+	if err := d.ctx.Err(); err != nil {
+		return err
+	}
+	old := map[string]object.TreeEntry{}
+	if a != nil {
+		for _, e := range a.Entries {
+			old[e.Name] = e
+		}
+	}
+	if b != nil {
+		for _, e := range b.Entries {
+			o, had := old[e.Name]
+			delete(old, e.Name)
+			if had && o.Hash == e.Hash && o.Mode == e.Mode {
+				continue
+			}
+			oldDir, newDir := had && o.Mode == filemode.Dir, e.Mode == filemode.Dir
+			path := prefix + e.Name
+			switch {
+			case newDir || oldDir: // каталог изменился, появился или стал файлом (и наоборот)
+				var ta, tb *object.Tree
+				var err error
+				if oldDir {
+					if ta, err = a.Tree(o.Name); err != nil {
+						return fmt.Errorf("%s: %w", path, err)
+					}
+				} else if had {
+					d.del = append(d.del, diffFile{path, o.Hash, o.Mode})
+				}
+				if newDir {
+					if tb, err = b.Tree(e.Name); err != nil {
+						return fmt.Errorf("%s: %w", path, err)
+					}
+				} else {
+					d.ins = append(d.ins, diffFile{path, e.Hash, e.Mode})
+				}
+				if err := d.walk(path+"/", ta, tb); err != nil {
+					return err
+				}
+			case had:
+				d.mod = append(d.mod, Change{Action: Modify, Path: path, OldPath: path, Hash: e.Hash, OldHash: o.Hash})
+			default:
+				d.ins = append(d.ins, diffFile{path, e.Hash, e.Mode})
+			}
+		}
+	}
+	if a == nil || len(old) == 0 {
+		return nil
+	}
+	for _, e := range a.Entries {
+		if _, left := old[e.Name]; !left {
+			continue
+		}
+		if e.Mode != filemode.Dir {
+			d.del = append(d.del, diffFile{prefix + e.Name, e.Hash, e.Mode})
+			continue
+		}
+		t, err := a.Tree(e.Name)
+		if err != nil {
+			return fmt.Errorf("%s: %w", prefix+e.Name, err)
+		}
+		if err := d.walk(prefix+e.Name+"/", t, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FirstParent — первый родитель коммита или ZeroHash.
@@ -413,32 +528,27 @@ func (w *objWriter) put(obj plumbing.EncodedObject) (plumbing.Hash, error) {
 // к возврату уже на диске (fsync).
 func BuildCommit(repo *git.Repository, parent plumbing.Hash, changes map[string][]byte, author, committer object.Signature, message string) (plumbing.Hash, error) {
 	ow := &objWriter{repo: repo}
-	files := map[string]treeEntry{}
+	var base *object.Tree
 	if !parent.IsZero() {
-		tree, err := TreeOf(repo, parent)
+		t, err := TreeOf(repo, parent)
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
-		err = tree.Files().ForEach(func(f *object.File) error {
-			files[f.Name] = treeEntry{hash: f.Hash, mode: f.Mode}
-			return nil
-		})
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
+		base = t
 	}
+	files := map[string]*treeEntry{}
 	for path, content := range changes {
 		if content == nil {
-			delete(files, path)
+			files[path] = nil
 			continue
 		}
 		h, err := writeBlob(ow, content)
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
-		files[path] = treeEntry{hash: h, mode: filemode.Regular}
+		files[path] = &treeEntry{hash: h, mode: filemode.Regular}
 	}
-	treeHash, err := writeTree(ow, "", files)
+	treeHash, _, err := updateTree(ow, base, files)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -479,61 +589,74 @@ func writeBlob(ow *objWriter, content []byte) (plumbing.Hash, error) {
 	return ow.put(obj)
 }
 
-// writeTree рекурсивно записывает дерево для файлов с префиксом prefix ("" — корень).
-func writeTree(ow *objWriter, prefix string, files map[string]treeEntry) (plumbing.Hash, error) {
-	type ent struct {
-		name  string
-		isDir bool
-		hash  plumbing.Hash
-		mode  filemode.FileMode
-	}
-	children := map[string]bool{}
-	var entries []ent
-	sub := map[string]map[string]treeEntry{}
-	for path, e := range files {
-		if !strings.HasPrefix(path, prefix) {
-			continue
+// updateTree записывает дерево base с изменениями files (путь внутри каталога → файл; nil — удалить) и возвращает
+// его хеш и число элементов. Читаются и переписываются только каталоги на пути изменений: цена письма не зависит
+// от того, сколько писем в хабе уже есть. Опустевший каталог исчезает, как в git.
+func updateTree(ow *objWriter, base *object.Tree, files map[string]*treeEntry) (plumbing.Hash, int, error) {
+	entries := map[string]object.TreeEntry{}
+	if base != nil {
+		for _, e := range base.Entries {
+			entries[e.Name] = e
 		}
-		rest := strings.TrimPrefix(path, prefix)
-		if i := strings.Index(rest, "/"); i >= 0 {
-			dir := rest[:i]
+	}
+	sub := map[string]map[string]*treeEntry{}
+	for path, f := range files {
+		dir, rest, nested := strings.Cut(path, "/")
+		if nested {
 			if sub[dir] == nil {
-				sub[dir] = map[string]treeEntry{}
+				sub[dir] = map[string]*treeEntry{}
 			}
-			sub[dir][path] = e
+			sub[dir][rest] = f
 			continue
 		}
-		if children[rest] {
+		if f == nil {
+			delete(entries, path)
 			continue
 		}
-		children[rest] = true
-		entries = append(entries, ent{name: rest, hash: e.hash, mode: e.mode})
+		mode := f.mode
+		if old, ok := entries[path]; ok {
+			if old.Mode == filemode.Dir {
+				return plumbing.ZeroHash, 0, fmt.Errorf("%s — каталог, а не файл", path)
+			}
+		}
+		entries[path] = object.TreeEntry{Name: path, Mode: mode, Hash: f.hash}
 	}
-	for dir, sf := range sub {
-		h, err := writeTree(ow, prefix+dir+"/", sf)
+	for dir, inner := range sub {
+		var t *object.Tree
+		if old, ok := entries[dir]; ok {
+			if old.Mode != filemode.Dir {
+				return plumbing.ZeroHash, 0, fmt.Errorf("%s — файл, а не каталог", dir)
+			}
+			var err error
+			if t, err = object.GetTree(ow.repo.Storer, old.Hash); err != nil {
+				return plumbing.ZeroHash, 0, fmt.Errorf("каталог %s: %w", dir, err)
+			}
+		}
+		h, n, err := updateTree(ow, t, inner)
 		if err != nil {
-			return plumbing.ZeroHash, err
+			return plumbing.ZeroHash, 0, err
 		}
-		entries = append(entries, ent{name: dir, isDir: true, hash: h, mode: filemode.Dir})
+		if n == 0 {
+			delete(entries, dir)
+			continue
+		}
+		entries[dir] = object.TreeEntry{Name: dir, Mode: filemode.Dir, Hash: h}
 	}
-	// порядок git: имена каталогов сравниваются с добавленным "/"
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := entries[i].name, entries[j].name
-		if entries[i].isDir {
-			a += "/"
-		}
-		if entries[j].isDir {
-			b += "/"
-		}
-		return a < b
-	})
-	t := &object.Tree{}
+	t := &object.Tree{Entries: make([]object.TreeEntry, 0, len(entries))}
 	for _, e := range entries {
-		t.Entries = append(t.Entries, object.TreeEntry{Name: e.name, Mode: e.mode, Hash: e.hash})
+		t.Entries = append(t.Entries, e)
 	}
+	key := func(e object.TreeEntry) string { // порядок git: имена каталогов сравниваются с добавленным "/"
+		if e.Mode == filemode.Dir {
+			return e.Name + "/"
+		}
+		return e.Name
+	}
+	sort.Slice(t.Entries, func(a, b int) bool { return key(t.Entries[a]) < key(t.Entries[b]) })
 	obj := ow.repo.Storer.NewEncodedObject()
 	if err := t.Encode(obj); err != nil {
-		return plumbing.ZeroHash, err
+		return plumbing.ZeroHash, 0, err
 	}
-	return ow.put(obj)
+	h, err := ow.put(obj)
+	return h, len(t.Entries), err
 }

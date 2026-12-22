@@ -76,6 +76,12 @@ func (h *Handler) hook(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, http.StatusConflict, msg, "админ хаба заведёт новый вебхук с ботом-отправителем: «Настройки» хаба → «Вебхуки»")
 		return
 	}
+	if h.svc.Store.AccountDisabled(ctx, hk.Bot) {
+		msg := "бот " + hk.Bot + " отключён (или отключён его владелец)"
+		_ = h.svc.Store.HookFailed(ctx, id, msg)
+		fail(w, r, http.StatusGone, msg, "администратор сервиса передаст бота другому человеку: /admin")
+		return
+	}
 	signed := r.Header.Get("X-Hub-Signature-256") != ""
 	q := r.URL.Query()
 	to, kind := hk.To, hk.Kind

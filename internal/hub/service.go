@@ -233,16 +233,121 @@ func (s *Service) TransferOwnership(ctx context.Context, slug, from, to string) 
 	return nil
 }
 
-// DeleteAccount удаляет аккаунт и его личный хаб me-<handle>, если участник — его владелец (иначе хаб остаётся:
-// им могли начать пользоваться другие). Письма в чужих хабах остаются.
+// AssignOwner назначает владельца хаба решением администратора сервиса (by): прежний ушёл, отключён или хаб
+// остался без владельца. Новый владелец — живой аккаунт человека; если он ещё не в хабе, он вступает. Прежний
+// владелец, если он ещё участник, становится админом.
+func (s *Service) AssignOwner(ctx context.Context, slug, to, by string) error {
+	if _, err := s.Store.GetHub(ctx, slug); err != nil {
+		return fmt.Errorf("хаба %s нет", slug)
+	}
+	if err := s.livePerson(ctx, to); err != nil {
+		return err
+	}
+	old, _ := s.Store.HubOwner(ctx, slug)
+	if old != "" && slug == PersonalHub(old) {
+		return fmt.Errorf("%s — личный хаб %s: он не передаётся", slug, old)
+	}
+	if old == to {
+		return fmt.Errorf("%s уже владелец хаба %s", to, slug)
+	}
+	if _, err := s.Store.GetMember(ctx, slug, to); err != nil {
+		if err := s.addMember(ctx, slug, to, "admin", false); err != nil {
+			return err
+		}
+	}
+	if err := s.Store.SetMemberRole(ctx, slug, to, "owner"); err != nil {
+		return err
+	}
+	if old != "" {
+		if err := s.Store.SetMemberRole(ctx, slug, old, "admin"); err != nil {
+			return err
+		}
+	}
+	s.Audit(ctx, slug, "hub.transferred", map[string]string{"from": old, "to": to, "by": by})
+	if s.Alerts != nil {
+		_ = s.Alerts.SendTo(ctx, to, fmt.Sprintf("Теперь ты владелец хаба %s (назначил администратор %s): настройки, лимиты (по твоему аккаунту) и удаление хаба — на тебе. %s/h/%s/settings", slug, by, s.ServiceURL, slug))
+	}
+	return nil
+}
+
+// livePerson — аккаунт человека (не бот), не отключён.
+func (s *Service) livePerson(ctx context.Context, handle string) error {
+	acc, err := s.Store.GetAccount(ctx, handle)
+	if err != nil {
+		return fmt.Errorf("аккаунта %s нет", handle)
+	}
+	if acc.BotOwner != "" {
+		return fmt.Errorf("%s — бот: выбери человека", handle)
+	}
+	if s.Store.AccountDisabled(ctx, handle) {
+		return fmt.Errorf("аккаунт %s отключён", handle)
+	}
+	return nil
+}
+
+// AssignBotOwner передаёт бота живому человеку.
+func (s *Service) AssignBotOwner(ctx context.Context, bot, to string) error {
+	if err := s.livePerson(ctx, to); err != nil {
+		return err
+	}
+	return s.Store.SetBotOwner(ctx, bot, to)
+}
+
+// Handover передаёт общие хабы и ботов человека from человеку to (личный хаб остаётся личным) и возвращает,
+// что передано.
+func (s *Service) Handover(ctx context.Context, from, to, by string) (hubs, bots []string, err error) {
+	if from == to {
+		return nil, nil, fmt.Errorf("передать себе нельзя: выбери другого человека")
+	}
+	if err := s.livePerson(ctx, to); err != nil {
+		return nil, nil, err
+	}
+	owned, err := s.Store.HubsOwned(ctx, from)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, slug := range owned {
+		if slug == PersonalHub(from) {
+			continue
+		}
+		if err := s.AssignOwner(ctx, slug, to, by); err != nil {
+			return hubs, bots, fmt.Errorf("хаб %s: %w", slug, err)
+		}
+		hubs = append(hubs, slug)
+	}
+	list, err := s.Store.ListBots(ctx, from)
+	if err != nil {
+		return hubs, bots, err
+	}
+	for _, b := range list {
+		if err := s.Store.SetBotOwner(ctx, b.Handle, to); err != nil {
+			return hubs, bots, err
+		}
+		bots = append(bots, b.Handle)
+	}
+	return hubs, bots, nil
+}
+
+// DeleteAccount удаляет аккаунт и его личный хаб me-<handle>. Письма в чужих хабах остаются. Пока человек
+// владеет общими хабами, отказ: хаб остался бы без владельца — сначала передать (Handover) или удалить их.
+// Боты удалённого человека перестают работать, пока их не передадут другому.
 func (s *Service) DeleteAccount(ctx context.Context, handle string) error {
-	if slug := PersonalHub(handle); slug != "" {
-		if _, err := s.Store.GetHub(ctx, slug); err == nil {
-			if m, err := s.Store.GetMember(ctx, slug, handle); err == nil && m.Role == "owner" {
-				if err := s.DeleteHub(ctx, slug); err != nil {
-					return fmt.Errorf("личный хаб %s: %w", slug, err)
-				}
-			}
+	owned, err := s.Store.HubsOwned(ctx, handle)
+	if err != nil {
+		return err
+	}
+	var shared []string
+	for _, slug := range owned {
+		if slug != PersonalHub(handle) {
+			shared = append(shared, slug)
+		}
+	}
+	if len(shared) > 0 {
+		return fmt.Errorf("%s владеет хабами: %s — передай их другому человеку или удали, потом удаляй аккаунт", handle, strings.Join(shared, ", "))
+	}
+	for _, slug := range owned {
+		if err := s.DeleteHub(ctx, slug); err != nil {
+			return fmt.Errorf("личный хаб %s: %w", slug, err)
 		}
 	}
 	return s.Store.DeleteAccount(ctx, handle)
@@ -314,6 +419,11 @@ func (s *Service) RepackHub(slug string) error {
 // AddMember добавляет участника: запись в базе и, если хаб не пуст, строка в contacts.md
 // и каталог people/<handle>/ системным коммитом.
 func (s *Service) AddMember(ctx context.Context, slug, handle, role string) error {
+	return s.addMember(ctx, slug, handle, role, true)
+}
+
+// addMember: quota = false — решение администратора сервиса, лимит участников хаба не проверяется.
+func (s *Service) addMember(ctx context.Context, slug, handle, role string, quota bool) error {
 	if _, err := s.Store.GetHub(ctx, slug); err != nil {
 		return fmt.Errorf("хаба %s нет", slug)
 	}
@@ -324,7 +434,7 @@ func (s *Service) AddMember(ctx context.Context, slug, handle, role string) erro
 	if role == "" {
 		role = "member"
 	}
-	if _, err := s.Store.GetMember(ctx, slug, handle); err != nil { // новый участник — считаем лимит
+	if _, err := s.Store.GetMember(ctx, slug, handle); err != nil && quota { // новый участник — считаем лимит
 		if err := s.CheckMemberQuota(ctx, slug); err != nil {
 			return err
 		}

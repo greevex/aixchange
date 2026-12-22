@@ -64,7 +64,7 @@ const tgLinkGone = "ссылка для входа не подошла, исте
 // Без сессии, поэтому под лимитом входов по адресу; на один логин — не чаще раза в минуту.
 func (h *Handler) loginTelegram(w http.ResponseWriter, r *http.Request) {
 	ip := ratelimit.ClientIP(r)
-	if !loginLimiter.Allow(ip) {
+	if !loginLimiter.Allow("tg:" + ip) { // отдельно от неудачных входов: они не должны закрывать этот путь
 		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
 		return
 	}
@@ -108,10 +108,6 @@ func (h *Handler) sendTelegramLogin(who, ip string) {
 // «Войти» (ссылку открывают и предпросмотры), а форма несёт метку из cookie этого браузера.
 func (h *Handler) loginTelegramPage(w http.ResponseWriter, r *http.Request) {
 	ip := ratelimit.ClientIP(r)
-	if loginLimiter.Blocked(ip) {
-		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
-		return
-	}
 	code := r.PathValue("code")
 	handle, err := h.svc.Store.PeekTelegramCode(r.Context(), code, "login")
 	if err != nil {
@@ -132,10 +128,6 @@ func (h *Handler) loginTelegramUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := ratelimit.ClientIP(r)
-	if loginLimiter.Blocked(ip) {
-		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
-		return
-	}
 	ctx := r.Context()
 	handle, err := h.svc.Store.UseTelegramCode(ctx, code, "login")
 	if err != nil {

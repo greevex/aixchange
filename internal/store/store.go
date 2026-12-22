@@ -217,11 +217,17 @@ func (s *Store) CreateTokenFor(ctx context.Context, handle, name, kind, hub, age
 	return tok, err
 }
 
-// LookupToken находит живой токен по значению (аккаунт не отключён).
+// liveAccount — условие на аккаунт a: не отключён, а у бота — жив и не отключён его владелец. Иначе бот
+// отключённого или удалённого человека продолжал бы читать и писать в хабы. Ботов из CLI без владельца
+// (bot_owner = 'cli') ведёт администратор сервера.
+const liveAccount = `a.disabled_at IS NULL AND (a.bot_owner IN ('', 'cli') OR EXISTS
+	(SELECT 1 FROM accounts o WHERE o.handle = a.bot_owner AND o.disabled_at IS NULL))`
+
+// LookupToken находит живой токен по значению (аккаунт не отключён; у бота — и его владелец).
 func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 	t := &Token{}
 	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.hash = ? AND t.revoked_at IS NULL AND a.disabled_at IS NULL`, hashToken(tok)).
+		WHERE t.hash = ? AND t.revoked_at IS NULL AND `+liveAccount, hashToken(tok)).
 		Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent)
 	if err != nil {
 		return nil, err
@@ -231,6 +237,14 @@ func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 	_, _ = s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`,
 		ts.Format(time.RFC3339), t.ID, ts.Add(-time.Minute).Format(time.RFC3339))
 	return t, nil
+}
+
+// TokenOwner — чей это живой токен (для лимита запросов на аккаунт); использование не отмечает.
+func (s *Store) TokenOwner(ctx context.Context, tok string) (string, bool) {
+	var h string
+	err := s.db.QueryRowContext(ctx, `SELECT t.handle FROM tokens t JOIN accounts a ON a.handle = t.handle
+		WHERE t.hash = ? AND t.revoked_at IS NULL AND `+liveAccount, hashToken(tok)).Scan(&h)
+	return h, err == nil
 }
 
 // --- хабы и участники -----------------------------------------------------------------------

@@ -214,11 +214,12 @@ func (h *Handler) admin(w http.ResponseWriter, r *http.Request) {
 	hubs, _ := h.svc.Store.ListHubStats(r.Context())
 	type hubRow struct {
 		store.HubStats
-		SizeMB string
+		SizeMB   string
+		Personal bool // личный хаб: владелец не меняется
 	}
 	var hubRows []hubRow
 	for _, hb := range hubs {
-		hubRows = append(hubRows, hubRow{hb, strconv.FormatFloat(float64(h.svc.RepoSize(hb.Slug))/1048576, 'f', 1, 64)})
+		hubRows = append(hubRows, hubRow{hb, strconv.FormatFloat(float64(h.svc.RepoSize(hb.Slug))/1048576, 'f', 1, 64), hb.Owner != "" && hb.Slug == hub.PersonalHub(hb.Owner)})
 	}
 	plans, _ := h.svc.Store.ListPlans(r.Context())
 	invites, _ := h.svc.Store.ListAllInvites(r.Context())
@@ -272,6 +273,26 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 		h.redirectOK(w, r, "/admin", "аккаунт "+who+" удалён")
 		return
 	}
+	if r.FormValue("do") == "handover" {
+		to := strings.ToLower(strings.TrimSpace(r.FormValue("to")))
+		hubs, bots, err := h.svc.Handover(r.Context(), who, to, t.Handle)
+		if err != nil {
+			h.redirectErr(w, r, "/admin", err.Error())
+			return
+		}
+		log.Printf("access: %s передал дела %s → %s: хабы %v, боты %v", t.Handle, who, to, hubs, bots)
+		h.redirectOK(w, r, "/admin", fmt.Sprintf("%s → %s: передано хабов %d, ботов %d", who, to, len(hubs), len(bots)))
+		return
+	}
+	if owner := strings.ToLower(strings.TrimSpace(r.FormValue("bot_owner"))); owner != "" {
+		if acc, err := h.svc.Store.GetAccount(r.Context(), who); err == nil && acc.BotOwner != "" && acc.BotOwner != owner {
+			if err := h.svc.AssignBotOwner(r.Context(), who, owner); err != nil {
+				h.redirectErr(w, r, "/admin", err.Error())
+				return
+			}
+			log.Printf("access: %s передал бота %s: %s → %s", t.Handle, who, acc.BotOwner, owner)
+		}
+	}
 	quota, err := strconv.Atoi(strings.TrimSpace(r.FormValue("invite_quota")))
 	if err != nil {
 		quota = -1
@@ -305,6 +326,21 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.redirectOK(w, r, "/admin", who+": сохранено")
+}
+
+// adminHubOwner назначает владельца хаба: прежний ушёл или хаб остался без владельца.
+func (h *Handler) adminHubOwner(w http.ResponseWriter, r *http.Request) {
+	t := h.adminSession(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	slug, to := r.PathValue("hub"), strings.ToLower(strings.TrimSpace(r.FormValue("to")))
+	if err := h.svc.AssignOwner(r.Context(), slug, to, t.Handle); err != nil {
+		h.redirectErr(w, r, "/admin", err.Error())
+		return
+	}
+	log.Printf("access: %s назначил владельцем хаба %s — %s", t.Handle, slug, to)
+	h.redirectOK(w, r, "/admin", to+" — владелец хаба "+slug)
 }
 
 func (h *Handler) adminHubDelete(w http.ResponseWriter, r *http.Request) {

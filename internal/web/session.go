@@ -106,6 +106,20 @@ func (h *Handler) user(r *http.Request) *store.Token {
 	return t
 }
 
+// SessionKey — id веб-сессии из cookie с верной подписью, "" — без неё: ключ лимита запросов (сама сессия
+// проверяется в обработчике).
+func (h *Handler) SessionKey(r *http.Request) string {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+	id, _, ok := h.parseCookie(c.Value)
+	if !ok {
+		return ""
+	}
+	return id
+}
+
 // parseCookie — id и срок из подписанной cookie сессии.
 func (h *Handler) parseCookie(v string) (id string, exp time.Time, ok bool) {
 	parts := strings.Split(v, ".")

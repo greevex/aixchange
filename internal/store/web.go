@@ -165,7 +165,7 @@ func (s *Store) ListHubDevices(ctx context.Context, hub string) (map[string][]De
 func (s *Store) GetTokenByID(ctx context.Context, id string) (*Token, error) {
 	t := &Token{}
 	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.id = ? AND t.revoked_at IS NULL AND a.disabled_at IS NULL`, id).Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent)
+		WHERE t.id = ? AND t.revoked_at IS NULL AND `+liveAccount, id).Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent)
 	if err != nil {
 		return nil, err
 	}
