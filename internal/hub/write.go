@@ -104,7 +104,7 @@ func (s *Service) apply(ctx context.Context, slug string, repo *git.Repository, 
 	if err != nil {
 		return nil, err
 	}
-	if pol.MaxRepoBytes > 0 && s.RepoSize(slug) > pol.MaxRepoBytes {
+	if pol.MaxRepoBytes > 0 && s.letterRepoSize(slug) > pol.MaxRepoBytes {
 		return nil, &RuleError{Rule: "R11", Msg: fmt.Sprintf("лимит: репозиторий хаба больше %d МБ", pol.MaxRepoBytes>>20)}
 	}
 	author := object.Signature{Name: id.Handle, Email: id.Handle + "@" + slug + ".users.aixchange.invalid", When: time.Now()}

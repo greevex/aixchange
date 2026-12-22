@@ -35,7 +35,8 @@ type Service struct {
 	signals   map[string]*changeSignal
 	vault     []byte // ключ vault (см. vault.go), читается лениво
 
-	org atomic.Value // orgCache: настройки организации
+	org   atomic.Value // orgCache: настройки организации
+	sizes sync.Map     // хаб → sizeEntry (letterRepoSize)
 }
 
 // NewService создаёт сервис над каталогом данных.
@@ -388,6 +389,7 @@ func (s *Service) DeleteHub(ctx context.Context, slug string) error {
 	}
 	unlock := s.Lock(slug)
 	defer unlock()
+	defer s.sizes.Delete(slug)
 	if err := s.Store.DeleteHub(ctx, slug); err != nil {
 		return err
 	}
@@ -430,6 +432,7 @@ const pruneAge = 24 * time.Hour
 func (s *Service) RepackHub(slug string) error {
 	unlock := s.Lock(slug)
 	defer unlock()
+	defer s.sizes.Delete(slug) // размер изменится скачком
 	s.dropStaleIncoming(slug, pruneAge)
 	repo, err := s.Open(slug)
 	if err != nil {
