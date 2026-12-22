@@ -30,7 +30,7 @@ import (
 	"github.com/greevex/aixchange/internal/web"
 )
 
-const version = "0.7.0"
+const version = "0.8.0"
 
 // buildRev — ревизия сборки (git-хеш), задаётся при сборке: -ldflags "-X main.buildRev=<хеш>".
 var buildRev = "dev"
@@ -81,7 +81,7 @@ func usage() {
   account login-link <handle> [--hours 24] [--public-url URL]  одноразовая ссылка входа на сайт — тому, кто потерял доступ
   account handover <handle> --to <login>                     передать общие хабы и ботов другому человеку (уход, увольнение)
   account delete <handle> [--to <login>] --yes               удалить аккаунт и его личный хаб (при остановленном serve); --to — сначала передать
-  token create <handle> [--name N] [--hub H --bot]           токен устройства (или бота на хаб); печатается один раз
+  token create <handle> [--name N] [--hub H --bot] [--days D]  токен устройства (или бота на хаб); печатается один раз
   hub create <slug> --owner <handle> [--name N] [--empty]
   hub add-member <slug> <handle> [--role member|admin]
   hub list | hub show <slug> | hub messages <slug> | hub events <slug> [--since N]
@@ -230,6 +230,12 @@ func cmdServe(args []string) error {
 				if n, err := svc.Store.ExpireWebSessions(context.Background(), "", time.Now().Add(-store.WebSessionTTL)); err == nil && n > 0 {
 					log.Printf("purge: закрыто %d заброшенных веб-сессий", n)
 				}
+				if n, err := svc.Store.ExpiredTokens(context.Background()); err == nil && n > 0 {
+					log.Printf("purge: истекло токенов — %d", n)
+				}
+				if n, err := svc.Store.PurgeAudit(context.Background(), time.Now().AddDate(0, 0, -svc.Org(context.Background()).AuditDays)); err == nil && n > 0 {
+					log.Printf("purge: журнал действий — стёрто старых записей %d", n)
+				}
 				if stats, err := svc.Store.Purge(context.Background()); err != nil {
 					log.Printf("purge: %v", err)
 				} else if len(stats) > 0 {
@@ -372,7 +378,7 @@ func safely(name string, fn func()) {
 // подтверждение почты, приглашение, код подключения) в журнал не попадают: кто читает журнал, не должен
 // получить ключ от чужого аккаунта.
 func logPath(p string) string {
-	for _, pre := range []string{"/login/k/", "/login/tg/", "/me/email/", "/pair/", "/j/"} {
+	for _, pre := range []string{"/login/k/", "/login/tg/", "/me/email/", "/pair/", "/j/", "/mcp/k/"} {
 		rest, ok := strings.CutPrefix(p, pre)
 		if !ok || rest == "" {
 			continue
@@ -544,7 +550,7 @@ func cmdAccountSet(handle string, args []string) error {
 	if *enable {
 		acc.Disabled = false
 	}
-	if err := svc.Store.SetAccount(ctx, handle, acc.Plan, acc.InviteQuota, acc.IsAdmin, acc.Disabled); err != nil {
+	if err := svc.UpdateAccount(ctx, handle, acc.Plan, acc.InviteQuota, acc.IsAdmin, acc.Disabled); err != nil {
 		return err
 	}
 	if emailSet {
@@ -627,6 +633,7 @@ func cmdToken(args []string) error {
 	name := fs.String("name", "", "имя устройства")
 	hubSlug := fs.String("hub", "", "ограничить токен одним хабом")
 	bot := fs.Bool("bot", false, "токен бота (нужен --hub)")
+	days := fs.Int("days", -1, "срок токена, дней; 0 — бессрочный (по умолчанию — как в правилах организации)")
 	_ = fs.Parse(args[2:])
 	kind := "device"
 	if *bot {
@@ -640,7 +647,7 @@ func cmdToken(args []string) error {
 		return err
 	}
 	defer closeFn()
-	tok, err := svc.Store.CreateToken(context.Background(), handle, *name, kind, *hubSlug)
+	tok, err := svc.IssueToken(context.Background(), store.TokenSpec{Handle: handle, Name: *name, Kind: kind, Hub: *hubSlug, Days: *days})
 	if err != nil {
 		return err
 	}

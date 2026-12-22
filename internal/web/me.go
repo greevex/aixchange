@@ -22,9 +22,10 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	devices, _ := h.svc.Store.ListDevices(ctx, t.Handle)
 	type devRow struct {
 		store.Device
-		State string
-		Seen  string
-		Cur   bool
+		State   string
+		Seen    string
+		Cur     bool
+		Expires string // «до 05.01.2027»; "" — бессрочный
 	}
 	var rows []devRow
 	for _, d := range devices {
@@ -33,7 +34,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		}
 		lu, _ := time.Parse(time.RFC3339, d.LastUsedAt)
 		st, seen := h.svc.Presence.State(d.ID, lu)
-		rows = append(rows, devRow{d, st, relTime(seen), d.ID == t.ID})
+		rows = append(rows, devRow{d, st, relTime(seen), d.ID == t.ID, expiryLabel(d.ExpiresAt)})
 	}
 	used, limit := h.svc.InviteQuota(ctx, t.Handle)
 	invites, _ := h.svc.Store.ListInvitesBy(ctx, t.Handle)
@@ -51,7 +52,8 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, "me", withFlash(w, r, h.page(t, map[string]any{"Title": "устройства", "Nav": "me", "Devices": rows, "Invites": invites, "InvUsed": used, "InvLimit": limit,
 		"Acc": acc, "Plan": plan, "TgChat": tgChat, "Hubs": hubs, "Muted": muted, "Bots": h.myBots(ctx, t.Handle), "Agents": h.myAgents(ctx, t.Handle, devices),
-		"Email": email, "PendingEmail": pendingEmail, "CanBack": h.canComeBack(ctx, t.Handle), "Sessions": h.sessionRows(ctx, t.Handle, t.ID)})))
+		"Email": email, "PendingEmail": pendingEmail, "CanBack": h.canComeBack(ctx, t.Handle), "Sessions": h.sessionRows(ctx, t.Handle, t.ID),
+		"DayOpts": h.tokenDays(ctx), "AllStopped": h.svc.AgentStopped(ctx, t.Handle, "")})))
 }
 
 // botView — бот на странице устройств: где состоит, сколько токенов и вебхуков.
@@ -105,7 +107,12 @@ func (h *Handler) botToken(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "bot"
 	}
-	tok, err := h.svc.Store.CreateToken(r.Context(), bot.Handle, name, "bot", hubSlug)
+	days, err := h.formDays(r)
+	if err != nil {
+		h.finish(w, r, "/me", "", err)
+		return
+	}
+	tok, err := h.svc.IssueToken(r.Context(), store.TokenSpec{Handle: bot.Handle, Name: name, Kind: "bot", Hub: hubSlug, Days: days})
 	if err != nil {
 		h.finish(w, r, "/me", "", err)
 		return
@@ -165,7 +172,12 @@ func (h *Handler) newPair(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, back, "имя проекта: латиница, цифры, точка, дефис")
 		return
 	}
-	code, exp, err := h.svc.Store.NewPairingCode(r.Context(), t.Handle, hubSlug, project)
+	days, err := h.formDays(r)
+	if err != nil {
+		h.redirectErr(w, r, back, err.Error())
+		return
+	}
+	code, exp, err := h.svc.Store.NewAgentPairingCode(r.Context(), t.Handle, hubSlug, project, "", days)
 	if err != nil {
 		h.internal(w, r, err)
 		return
@@ -185,7 +197,12 @@ func (h *Handler) newToken(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "git"
 	}
-	tok, err := h.svc.Store.CreateToken(r.Context(), t.Handle, name, "device", "")
+	days, err := h.formDays(r)
+	if err != nil {
+		h.redirectErr(w, r, "/me#git", err.Error())
+		return
+	}
+	tok, err := h.svc.IssueToken(r.Context(), store.TokenSpec{Handle: t.Handle, Name: name, Kind: "device", Days: days})
 	if err != nil {
 		h.internal(w, r, err)
 		return
@@ -205,6 +222,7 @@ func (h *Handler) revoke(w http.ResponseWriter, r *http.Request) {
 		h.finish(w, r, "/me", "", err)
 		return
 	}
+	h.svc.Record(r.Context(), "token.revoke", t.Handle, "", r.PathValue("id"))
 	if r.PathValue("id") == t.ID {
 		h.endSession(w, r, t)
 		http.Redirect(w, r, "/", http.StatusSeeOther)

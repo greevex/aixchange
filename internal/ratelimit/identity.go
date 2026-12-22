@@ -47,6 +47,12 @@ func (i *Identifier) Key(r *http.Request) string {
 			tok = u
 		}
 	}
+	if tok == "" { // ссылка MCP: ключ в адресе
+		tok, _ = strings.CutPrefix(r.URL.Path, "/mcp/k/")
+		if tok == r.URL.Path {
+			tok = ""
+		}
+	}
 	if tok == "" {
 		if i.session != nil {
 			if k := i.session(r); k != "" {

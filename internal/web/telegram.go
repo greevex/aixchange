@@ -51,6 +51,7 @@ func (h *Handler) telegramUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.svc.Store.UnlinkTelegram(r.Context(), t.Handle)
+	h.svc.Record(r.Context(), "telegram.unlink", t.Handle, "", "")
 	h.redirectOK(w, r, "/me", "Telegram отвязан")
 }
 

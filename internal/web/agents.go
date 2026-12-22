@@ -25,6 +25,9 @@ type agentRow struct {
 	Devices  []store.Device // токены, привязанные к агенту
 	LastSent string         // когда агент последний раз писал
 	State    string         // listening | online | offline — по привязанным токенам
+	Stopped  *hub.AgentStop // стоп-кран: кем и почему остановлен
+	Budget   int            // писем в сутки; 0 — без своего лимита
+	Today    int            // отправлено сегодня (считается, когда задан бюджет)
 }
 
 // myAgents — все агенты человека: заведённые в хабах (паспорта) и именованные (даже если ещё нигде не писали).
@@ -61,6 +64,12 @@ func (h *Handler) myAgents(ctx context.Context, handle string, devices []store.D
 		}
 	}
 	last, _ := h.svc.Store.AgentLastSent(ctx, handle)
+	ctl, _ := h.svc.Store.ListAgentCtl(ctx, handle)
+	for name := range ctl { // остановленный агент виден, даже если нигде не заведён
+		if name != "" && ctl[name].StoppedAt != "" {
+			get(name)
+		}
+	}
 	out := make([]agentRow, 0, len(rows))
 	for name, r := range rows {
 		if d := last[name]; d != "" {
@@ -69,6 +78,14 @@ func (h *Handler) myAgents(ctx context.Context, handle string, devices []store.D
 			}
 		}
 		sort.Strings(r.Addrs)
+		if c, ok := ctl[name]; ok {
+			if c.StoppedAt != "" {
+				r.Stopped = &hub.AgentStop{By: c.StoppedBy, Reason: c.Reason, Agent: "@" + name}
+			}
+			if r.Budget = c.Budget; r.Budget > 0 {
+				r.Today, _ = h.svc.Store.CountAgentDay(ctx, handle, name)
+			}
+		}
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -102,7 +119,12 @@ func (h *Handler) newAgent(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/me#agents", "агент не заведён: попробуй ещё раз")
 		return
 	}
-	code, exp, err := h.svc.Store.NewAgentPairingCode(ctx, t.Handle, hubSlug, "", name)
+	days, err := h.formDays(r)
+	if err != nil {
+		h.redirectErr(w, r, "/me#agents", err.Error())
+		return
+	}
+	code, exp, err := h.svc.Store.NewAgentPairingCode(ctx, t.Handle, hubSlug, "", name, days)
 	if err != nil {
 		h.redirectErr(w, r, "/me#agents", "код подключения не выдан: попробуй ещё раз")
 		return
@@ -123,6 +145,7 @@ func (h *Handler) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		h.finish(w, r, "/me#agents", "", err)
 		return
 	}
+	h.svc.Record(r.Context(), "agent.delete", t.Handle, "", "@"+name)
 	h.finish(w, r, "/me#agents", "агент @"+name+" отключён: его токены отозваны, письма остались в хабах", nil)
 }
 

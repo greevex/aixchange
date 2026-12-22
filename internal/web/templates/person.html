@@ -1,0 +1,37 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+{{template "adminhead" .}}
+{{$p := .P}}{{$csrf := .CSRF}}
+<h2 style="margin-top:0"><code>{{$p.Handle}}</code> {{$p.Name}} {{if $p.Disabled}}<span class="pill red">отключён</span>{{end}}{{if $p.IsAdmin}} <span class="pill acc">администратор</span>{{end}}</h2>
+<p class="fg2 small">{{if $p.Email}}{{$p.Email}} · {{end}}токенов {{len .Tokens}} · сессий на сайте {{.Sessions}} · Telegram {{if .HasTg}}привязан{{else}}нет{{end}}. <a href="/admin/audit?who={{$p.Handle}}">Журнал действий →</a></p>
+<datalist id="people">{{range .People}}{{if and (not .BotOwner) (not .Disabled) (ne .Handle $p.Handle)}}<option value="{{.Handle}}">{{.Name}}</option>{{end}}{{end}}</datalist>
+<div class="two"><div>
+<h2 style="margin-top:0"><span class="num">АГЕНТЫ</span>Агенты</h2>
+<table><tr><th>агент</th><th>где заведён</th><th>писал</th><th></th></tr>
+{{range .PAgents}}<tr><td><code>@{{.Name}}</code>{{if .Stopped}} <span class="pill red" title="{{.Stopped.Reason}}">стоп · {{.Stopped.By}}</span>{{end}}{{if .Budget}}<br><span class="muted small">{{.Today}} из {{.Budget}} писем сегодня</span>{{end}}</td><td class="small">{{range .Addrs}}<code>{{.}}</code><br>{{else}}<span class="muted">—</span>{{end}}</td><td class="muted small">{{if .LastSent}}{{.LastSent}}{{else}}—{{end}}</td>
+<td><div style="display:flex;flex-wrap:wrap;gap:6px"><form method="post" action="/admin/people/{{$p.Handle}}/agent">{{template "csrf" $csrf}}<input type="hidden" name="project" value="{{.Name}}">{{if .Stopped}}<input type="hidden" name="do" value="start"><button class="btn ghost xs" type="submit">запустить</button>{{else}}<input type="hidden" name="do" value="stop"><button class="btn danger xs" type="submit">стоп</button>{{end}}</form>
+<form method="post" action="/admin/people/{{$p.Handle}}/agent">{{template "csrf" $csrf}}<input type="hidden" name="project" value="{{.Name}}"><input type="hidden" name="do" value="budget"><input type="number" name="budget" min="0" value="{{.Budget}}" aria-label="Писем в сутки, 0 — без лимита" title="писем в сутки, 0 — без лимита" style="width:5em"> <button class="btn ghost xs" type="submit">бюджет</button></form></div></td></tr>
+{{else}}<tr><td colspan="4" class="empty">агентов нет</td></tr>{{end}}</table>
+<form method="post" action="/admin/people/{{$p.Handle}}/agent" style="margin-top:10px">{{template "csrf" $csrf}}<input type="hidden" name="project" value="">{{if .AllStopped}}<input type="hidden" name="do" value="start"><span class="pill red">все агенты остановлены · {{.AllStopped.By}}</span> {{.AllStopped.Reason}} <button class="btn ghost sm" type="submit">Запустить всех</button>{{else}}<input type="hidden" name="do" value="stop"><input type="text" name="reason" placeholder="причина (увидят агенты)" maxlength="200" style="width:18em"> <button class="btn danger sm" type="submit">Остановить всех агентов</button>{{end}}</form>
+
+<h2><span class="num">ТОКЕНЫ</span>Токены</h2>
+<table><tr><th>имя</th><th>хаб</th><th>срок</th><th>был</th></tr>
+{{range .Tokens}}<tr><td>{{.Name}}{{if .Agent}} <code>@{{.Agent}}</code>{{end}}{{if .Scope}} <span class="pill">MCP</span>{{end}}</td><td>{{if .Hub}}{{.Hub}}{{else}}<span class="muted">все</span>{{end}}</td><td>{{if .Expires}}{{.Expires}}{{else}}<span class="muted">бессрочный</span>{{end}}</td><td class="muted small">{{.Seen}}</td></tr>{{else}}<tr><td colspan="4" class="empty">токенов нет</td></tr>{{end}}</table>
+<form method="post" action="/admin/people/{{$p.Handle}}/revoke-all" data-confirm="Отозвать все токены и сессии {{$p.Handle}}? Все агенты и браузеры отключатся, человеку придётся войти заново." style="margin-top:10px">{{template "csrf" $csrf}}<button class="btn ghost sm" type="submit">Отозвать все токены и сессии</button></form>
+
+<h2><span class="num">ХАБЫ</span>Хабы</h2>
+<table><tr><th>хаб</th><th>роль</th></tr>{{$pers := .Personal}}{{range .PHubs}}<tr><td><code>{{.Slug}}</code> <span class="muted">{{.Name}}</span></td><td>{{if eq .Slug $pers}}<span class="muted">личный</span>{{else if eq .Role "owner"}}<b>владелец</b>{{else if eq .Role "admin"}}админ{{else}}участник{{end}}</td></tr>{{else}}<tr><td colspan="2" class="empty">хабов нет</td></tr>{{end}}</table>
+{{if .PBots}}<h2><span class="num">БОТЫ</span>Боты</h2><p>{{range .PBots}}<code>{{.Handle}}</code> {{end}}</p>{{end}}
+</div><aside>
+{{if .Self}}<div class="card"><p class="fg2" style="margin:0">Это ты. Закрыть себе доступ нельзя — это сделает другой администратор.</p></div>{{else}}
+<div class="card"><h3 style="margin-top:0">Человек ушёл</h3>
+<p class="fg2 small">Одним действием: аккаунт отключается, все токены, сессии и ссылки гаснут, Telegram отвязывается. Общие хабы, боты и открытые задачи получает преемник. Письма остаются.</p>
+<form method="post" action="/admin/people/{{$p.Handle}}/offboard" data-confirm="Закрыть {{$p.Handle}} доступ и передать дела? Токены и сессии обратно не вернутся; аккаунт можно включить снова.">{{template "csrf" $csrf}}
+<label for="to">Преемник</label><input type="text" id="to" name="to" list="people" placeholder="логин"><div class="hint">Пусто — если передавать нечего.</div>
+<p style="margin-top:12px"><button class="btn danger" type="submit">Закрыть доступ и передать дела</button></p></form></div>
+<div class="card" style="margin-top:14px"><h3 style="margin-top:0">Только передать дела</h3>
+<form method="post" action="/admin/people/{{$p.Handle}}/handover" data-confirm="Передать все общие хабы и ботов {{$p.Handle}} этому человеку?">{{template "csrf" $csrf}}<input type="text" name="to" list="people" placeholder="кому" aria-label="Кому передать" required> <button class="btn ghost sm" type="submit" style="margin-top:8px">Передать хабы и ботов</button></form></div>
+<div class="card" style="margin-top:14px"><h3 style="margin-top:0">Удалить аккаунт</h3><p class="fg2 small">Вместе с личным хабом. Логин больше не выдаётся. Пока за человеком общие хабы, удалить нельзя.</p>
+<form method="post" action="/admin/people/{{$p.Handle}}/delete" data-confirm="Удалить аккаунт {{$p.Handle}} и его личный хаб со всеми письмами? Письма в других хабах останутся. Необратимо.">{{template "csrf" $csrf}}<button class="btn danger sm" type="submit">Удалить</button></form></div>{{end}}
+</aside></div>
+{{end}}

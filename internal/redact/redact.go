@@ -46,6 +46,7 @@ var patterns = []struct {
 }{
 	{regexp.MustCompile(`bot\d+:[A-Za-z0-9_-]{30,}`), "bot" + Mask},             // https://api.telegram.org/bot<токен>/<метод>
 	{regexp.MustCompile(`ax[db]_[a-z2-7]{16,}`), Mask},                          // токены устройств и ботов
+	{regexp.MustCompile(`/mcp/k/[A-Za-z0-9_-]+`), "/mcp/k/" + Mask},             // ссылка MCP: ключ в адресе
 	{regexp.MustCompile(`/login/(k|tg)/[A-Za-z0-9_-]+`), "/login/${1}/" + Mask}, // одноразовые ссылки входа
 	{regexp.MustCompile(`(https?://)[^/\s]*:[^@\s]*@`), "${1}" + Mask + "@"},    // логин:пароль в адресе
 }

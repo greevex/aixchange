@@ -43,12 +43,13 @@ func (s *Service) policyFor(ctx context.Context, slug, sender string) (Policy, e
 	if err != nil {
 		return pol, err
 	}
-	pol.SecretsPolicy = hubRec.SecretsPolicy
+	pol.SecretsPolicy = stricterSecrets(hubRec.SecretsPolicy, s.Org(ctx).SecretsPolicy)
 	pol.ThreadLimit = hubRec.ThreadLimit
 	pol.Threads = threadLookup{ctx: ctx, s: s, slug: slug}
 	pol.Letters = letterLookup{ctx: ctx, s: s, slug: slug}
 	if sender != "" {
 		pol.Approvals = approvalLookup{ctx: ctx, s: s, slug: slug, handle: sender}
+		pol.Agents = agentGate{ctx: ctx, s: s, handle: sender}
 		pol.DailyBudget = hubRec.DailyBudget
 		if pol.DailyBudget > 0 {
 			pol.SentToday, _ = s.Store.CountMessagesDay(ctx, slug, sender)

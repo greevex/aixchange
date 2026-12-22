@@ -417,7 +417,7 @@ func (s *Store) DeleteAccount(ctx context.Context, handle string) error {
 		`DELETE FROM cursors_seen WHERE handle = ?`, `DELETE FROM mutes WHERE handle = ?`, `DELETE FROM pairing_codes WHERE handle = ?`,
 		`DELETE FROM invites WHERE created_by = ?`, `DELETE FROM telegram_chats WHERE handle = ?`, `DELETE FROM telegram_mutes WHERE handle = ?`, `DELETE FROM approvals WHERE handle = ?`,
 		`DELETE FROM idem WHERE handle = ?`, `DELETE FROM webhooks WHERE bot = ?`, `DELETE FROM login_links WHERE handle = ?`, `DELETE FROM telegram_codes WHERE handle = ?`,
-		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`,
+		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`, `DELETE FROM agent_ctl WHERE handle = ?`,
 		`DELETE FROM accounts WHERE handle = ?`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q, handle); err != nil {

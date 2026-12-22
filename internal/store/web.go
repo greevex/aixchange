@@ -44,16 +44,18 @@ const PairingTTL = 10 * time.Minute
 type Pairing struct {
 	Code, Handle, Hub, Project string
 	Agent                      string // код выписан для именованного агента: токен будет привязан к нему
+	Days                       int    // срок токена, дней; 0 — бессрочный
 	ExpiresAt                  time.Time
 }
 
 // NewPairingCode выдаёт код вида ABCD-1234 для аккаунта; hub и project — подсказка агенту, куда подключаться.
 func (s *Store) NewPairingCode(ctx context.Context, handle, hub, project string) (string, time.Time, error) {
-	return s.NewAgentPairingCode(ctx, handle, hub, project, "")
+	return s.NewAgentPairingCode(ctx, handle, hub, project, "", 0)
 }
 
-// NewAgentPairingCode — код подключения именованного агента: токен по нему привязывается к агенту.
-func (s *Store) NewAgentPairingCode(ctx context.Context, handle, hub, project, agent string) (string, time.Time, error) {
+// NewAgentPairingCode — код подключения именованного агента: токен по нему привязывается к агенту и живёт days
+// дней (0 — бессрочный).
+func (s *Store) NewAgentPairingCode(ctx context.Context, handle, hub, project, agent string, days int) (string, time.Time, error) {
 	const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
@@ -62,7 +64,7 @@ func (s *Store) NewAgentPairingCode(ctx context.Context, handle, hub, project, a
 	code := fmt.Sprintf("%c%c%c%c-%d%d%d%d", letters[int(b[0])%len(letters)], letters[int(b[1])%len(letters)], letters[int(b[2])%len(letters)], letters[int(b[3])%len(letters)],
 		int(b[4])%10, int(b[5])%10, int(b[6])%10, int(b[7])%10)
 	exp := time.Now().UTC().Add(PairingTTL)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pairing_codes (code, handle, expires_at, created_at, hub, project, agent) VALUES (?,?,?,?,?,?,?)`, code, handle, exp.Format(time.RFC3339), now(), hub, project, agent)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pairing_codes (code, handle, expires_at, created_at, hub, project, agent, days) VALUES (?,?,?,?,?,?,?,?)`, code, handle, exp.Format(time.RFC3339), now(), hub, project, agent, days)
 	return code, exp, err
 }
 
@@ -71,7 +73,7 @@ func (s *Store) PeekPairingCode(ctx context.Context, code string) *Pairing {
 	p := &Pairing{Code: strings.ToUpper(strings.TrimSpace(code))}
 	var exp string
 	var used sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT handle, hub, project, agent, expires_at, used_at FROM pairing_codes WHERE code = ?`, p.Code).Scan(&p.Handle, &p.Hub, &p.Project, &p.Agent, &exp, &used)
+	err := s.db.QueryRowContext(ctx, `SELECT handle, hub, project, agent, days, expires_at, used_at FROM pairing_codes WHERE code = ?`, p.Code).Scan(&p.Handle, &p.Hub, &p.Project, &p.Agent, &p.Days, &exp, &used)
 	if err != nil || used.Valid {
 		return nil
 	}
@@ -112,7 +114,7 @@ func (s *Store) RedeemPairingCodeAs(ctx context.Context, code, deviceName, agent
 			return "", nil, err
 		}
 	}
-	tok, err := s.CreateTokenFor(ctx, p.Handle, deviceName, "device", "", p.Agent)
+	tok, err := s.IssueToken(ctx, TokenSpec{Handle: p.Handle, Name: deviceName, Kind: "device", Agent: p.Agent, Days: p.Days})
 	return tok, p, err
 }
 
@@ -120,11 +122,13 @@ func (s *Store) RedeemPairingCodeAs(ctx context.Context, code, deviceName, agent
 type Device struct {
 	ID, Name, Kind, Hub, CreatedAt, LastUsedAt string
 	Agent                                      string // токен привязан к агенту
+	ExpiresAt                                  string // "" — бессрочный
+	Scope                                      string // ScopeMCP — ссылка MCP
 }
 
 // ListDevices — живые токены аккаунта.
 func (s *Store) ListDevices(ctx context.Context, handle string) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent FROM tokens WHERE handle = ? AND revoked_at IS NULL ORDER BY created_at`, handle)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent, expires_at, scope FROM tokens t WHERE handle = ? AND `+liveToken+` ORDER BY created_at`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +136,7 @@ func (s *Store) ListDevices(ctx context.Context, handle string) ([]Device, error
 	var out []Device
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Hub, &d.CreatedAt, &d.LastUsedAt, &d.Agent); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Hub, &d.CreatedAt, &d.LastUsedAt, &d.Agent, &d.ExpiresAt, &d.Scope); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -164,8 +168,8 @@ func (s *Store) ListHubDevices(ctx context.Context, hub string) (map[string][]De
 // GetTokenByID — живой токен по id (для cookie-сессии веба).
 func (s *Store) GetTokenByID(ctx context.Context, id string) (*Token, error) {
 	t := &Token{}
-	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.id = ? AND t.revoked_at IS NULL AND `+liveAccount, id).Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent)
+	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
+		WHERE t.id = ? AND `+liveToken+` AND `+liveAccount, id).Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent, &t.Scope, &t.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +294,7 @@ func (s *Store) GetWebSession(ctx context.Context, id string) (*WebSession, erro
 	var created, used, botOwner string
 	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.created_at, COALESCE(t.last_used_at, ''), a.bot_owner
 		FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.id = ? AND t.revoked_at IS NULL AND a.disabled_at IS NULL`, id).
+		WHERE t.id = ? AND t.scope = '' AND `+liveToken+` AND a.disabled_at IS NULL`, id).
 		Scan(&ws.ID, &ws.Handle, &ws.Name, &ws.Kind, &ws.Hub, &ws.Agent, &created, &used, &botOwner)
 	if err != nil {
 		return nil, err

@@ -73,6 +73,7 @@ func New(svc *hub.Service, secret []byte, publicURL string) *Handler {
 			}
 			return s
 		},
+		"auditGroups": auditGroups,
 		"lim": func(n int) string {
 			if n == 0 {
 				return "без лимита"
@@ -203,6 +204,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /me/agents", h.newAgent)
 	route("POST /me/agents/{name}/delete", h.deleteAgent)
 	route("POST /me/tokens", h.newToken)
+	route("POST /me/mcp", h.newMCPLink)
+	route("POST /me/agents/ctl", h.myAgentCtl)
 	route("POST /me/bots/{handle}/token", h.botToken)
 	route("POST /me/bots/{handle}/delete", h.botDelete)
 	route("POST /me/devices/{id}/revoke", h.revoke)
@@ -221,6 +224,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /admin/mail/test", h.adminMailTest)
 	route("POST /admin/hubs/{hub}/delete", h.adminHubDelete)
 	route("POST /admin/hubs/{hub}/owner", h.adminHubOwner)
+	route("GET /admin/org", h.orgPage)
+	route("POST /admin/org", h.orgSave)
+	route("GET /admin/audit", h.auditPage)
+	route("GET /admin/audit.csv", h.auditCSV)
+	route("GET /admin/people/{handle}", h.personPage)
+	route("POST /admin/people/{handle}/{action}", h.personAction)
 	route("POST /admin/plans/{name}", h.adminPlan)
 	route("POST /admin/invites/{code}/revoke", h.adminInviteRevoke)
 }
@@ -442,7 +451,7 @@ func (h *Handler) webLoginRefusal(ctx context.Context, t *store.Token) string {
 		return "token"
 	case acc.BotOwner != "" || t.Kind == "bot":
 		return "bot"
-	case t.Kind != "device" || t.Hub != "":
+	case t.Kind != "device" || t.Hub != "" || t.Scope != "":
 		return "hub"
 	}
 	return ""
@@ -467,6 +476,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, tooManyLogins, http.StatusTooManyRequests)
 			return
 		}
+		h.svc.Record(r.Context(), "login.failed", "", "", "неверный токен")
 		http.Redirect(w, r, back+"&error=token", http.StatusSeeOther)
 		return
 	}

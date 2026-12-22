@@ -269,9 +269,15 @@ func (h *Handler) adminLoginLink(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("do") == "revoke" {
 		n := 0
 		for _, k := range loginKinds {
-			m, _ := h.svc.Store.RevokeLoginLinks(ctx, who, k)
+			m, err := h.svc.Store.RevokeLoginLinks(ctx, who, k)
+			if err != nil {
+				log.Printf("access: ссылки входа %s не отменены: %v", who, err)
+				h.redirectErr(w, r, "/admin#links", "ссылки входа для "+who+" не отменены: попробуй ещё раз")
+				return
+			}
 			n += m
 		}
+		h.svc.Record(ctx, "login_link.revoke", who, "", fmt.Sprintf("%d", n))
 		log.Printf("access: %s отменил ссылки входа %s (%d)", t.Handle, who, n)
 		h.redirectOK(w, r, "/admin#links", fmt.Sprintf("ссылки входа для %s отменены: %d", who, n))
 		return
@@ -305,6 +311,7 @@ func (h *Handler) adminLoginLink(w http.ResponseWriter, r *http.Request) {
 			h.redirectErr(w, r, "/admin", trimMsg("письмо для "+who+" не ушло: "+err.Error(), 400))
 			return
 		}
+		h.svc.Record(r.Context(), "login_link.create", who, "", "письмом на почту аккаунта")
 		h.auditAccess(t.Handle + " отправил ссылку входа для " + who + " на почту аккаунта (действует 24 часа)")
 		h.redirectOK(w, r, "/admin", "письмо со ссылкой входа для "+who+" ушло на "+addr+" — действует 24 часа")
 		return
@@ -314,6 +321,7 @@ func (h *Handler) adminLoginLink(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, r, err)
 		return
 	}
+	h.svc.Record(r.Context(), "login_link.create", who, "", "показана администратору")
 	h.auditAccess(t.Handle + " выписал ссылку входа для " + who + " (действует 24 часа)")
 	w.Header().Set("Cache-Control", "no-store")
 	h.render(w, "admin_link", h.page(t, map[string]any{"Title": "ссылка входа", "Nav": "admin", "Who": who, "Name": acc.Name,
@@ -454,6 +462,7 @@ func (h *Handler) meEmailConfirm(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/me#access", err.Error())
 		return
 	}
+	h.svc.Record(r.Context(), "account.email", t.Handle, "", "→ "+l.Data)
 	log.Printf("access: %s сменил почту", t.Handle)
 	if prev, ok := mail.ValidAddress(old); ok && h.Mail != nil && !strings.EqualFold(prev, l.Data) { // прежний адрес узнаёт о смене
 		go func(handle, to string) {

@@ -1,0 +1,16 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+{{template "adminhead" .}}
+<form method="get" action="/admin/audit" class="inline" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-bottom:14px">
+<div><label for="fwho" style="margin-top:0">Кто или с кем</label><input type="text" id="fwho" name="who" value="{{.F.Who}}" placeholder="логин" style="width:10em"></div>
+<div><label for="fact" style="margin-top:0">Что</label><select id="fact" name="action" style="width:auto">{{$a := .F.Action}}<option value="">всё</option>{{range auditGroups}}<option value="{{index . 0}}"{{if eq (index . 0) $a}} selected{{end}}>{{index . 1}}</option>{{end}}</select></div>
+<div><label for="fhub" style="margin-top:0">Хаб</label><input type="text" id="fhub" name="hub" value="{{.F.Hub}}" style="width:10em"></div>
+<div><label for="fday" style="margin-top:0">За</label><select id="fday" name="days" style="width:auto"><option value="">всё время</option><option value="1"{{if eq .Days "1"}} selected{{end}}>сутки</option><option value="7"{{if eq .Days "7"}} selected{{end}}>неделю</option><option value="30"{{if eq .Days "30"}} selected{{end}}>месяц</option></select></div>
+<button class="btn sm" type="submit">Показать</button> <a class="btn ghost sm" href="{{.CSV}}">Выгрузить CSV</a></form>
+<div style="overflow-x:auto"><table class="dense"><tr><th>когда</th><th>кто</th><th>что</th><th>с кем / чем</th><th>хаб</th><th>подробности</th><th>откуда</th></tr>
+{{range .Rows}}<tr><td class="mono small nowrap">{{.When}}</td><td>{{if .Actor}}<code>{{.Actor}}</code>{{else}}<span class="muted">—</span>{{end}}</td><td title="{{.Action}}">{{.What}}</td><td>{{if .Target}}<code>{{.Target}}</code>{{end}}</td><td>{{.Hub}}</td><td class="fg2 small" style="max-width:26em;overflow-wrap:anywhere">{{.Detail}}</td><td class="muted small">{{.Via}}{{if .IP}}<br><span class="mono">{{.IP}}</span>{{end}}</td></tr>
+{{else}}<tr><td colspan="7" class="empty">записей нет — попробуй другой отбор</td></tr>{{end}}
+</table></div>
+{{if .Next}}<p style="margin-top:12px"><a class="btn ghost sm" href="{{.Next}}">Раньше</a></p>{{end}}
+<p class="muted small">Время — сервера. Записи не правятся и хранятся {{.KeepDays}} дн. (меняется в <a href="/admin/org">правилах</a>). Тексты писем и значения секретов сюда не попадают; письма, задачи и вложения — в ленте каждого хаба.</p>
+{{end}}

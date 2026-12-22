@@ -672,7 +672,7 @@ func (h *Handler) hubSecretRevoke(w http.ResponseWriter, r *http.Request) {
 		h.finish(w, r, back, "", errors.New("отозвать может автор или админ хаба"))
 		return
 	}
-	h.finish(w, r, back, "секрет "+sec.ID+" отозван", h.svc.Store.RevokeSecret(r.Context(), sec.ID))
+	h.finish(w, r, back, "секрет "+sec.ID+" отозван", h.svc.RevokeSecret(r.Context(), sec))
 }
 
 // --- настройки и подключение ------------------------------------------------------------------------------
@@ -1117,6 +1117,7 @@ func (h *Handler) newInvite(w http.ResponseWriter, r *http.Request) {
 		h.finish(w, r, back, "", err)
 		return
 	}
+	h.svc.Record(r.Context(), "invite.create", handle, sess.Hub.Slug, fmt.Sprintf("роль %s, использований %d", role, uses))
 	http.Redirect(w, r, back+"?invite="+inv.Code, http.StatusSeeOther)
 }
 

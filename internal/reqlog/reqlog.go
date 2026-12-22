@@ -15,7 +15,7 @@ import (
 
 // Info — кто делает запрос; заполняют обработчики, когда узнают токен.
 type Info struct {
-	Handle, Device, Kind, Agent string
+	Handle, Device, Kind, Agent, IP string
 }
 
 type ctxKey struct{}
@@ -25,6 +25,15 @@ func Set(r *http.Request, handle, device, kind, agent string) {
 	if in, ok := r.Context().Value(ctxKey{}).(*Info); ok && in != nil {
 		in.Handle, in.Device, in.Kind, in.Agent = handle, device, kind, agent
 	}
+}
+
+// From — кто делает запрос; false — контекст не от запроса HTTP.
+func From(ctx context.Context) (Info, bool) {
+	in, ok := ctx.Value(ctxKey{}).(*Info)
+	if !ok || in == nil {
+		return Info{}, false
+	}
+	return *in, true
 }
 
 // recorder — код ответа и число байт; не ломает long-poll (Flush) и перехват соединения (Hijack).
@@ -92,7 +101,7 @@ func Middleware(next http.Handler, clientIP func(*http.Request) string, path fun
 			return
 		}
 		start := time.Now()
-		in := &Info{}
+		in := &Info{IP: clientIP(r)}
 		rec := &recorder{ResponseWriter: w}
 		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxKey{}, in)))
 		status := rec.status
@@ -100,7 +109,7 @@ func Middleware(next http.Handler, clientIP func(*http.Request) string, path fun
 			status = http.StatusOK
 		}
 		line := fmt.Sprintf("http m=%s p=%s s=%d d=%s b=%d ip=%s", r.Method, clean(path(r.URL.Path), 200), status,
-			time.Since(start).Round(time.Millisecond), rec.bytes, clean(clientIP(r), 45))
+			time.Since(start).Round(time.Millisecond), rec.bytes, clean(in.IP, 45))
 		if in.Handle != "" {
 			line += " acc=" + clean(in.Handle, 64) + " dev=" + clean(in.Device, 64) + " kind=" + clean(in.Kind, 16)
 			if in.Agent != "" {

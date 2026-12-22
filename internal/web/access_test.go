@@ -17,6 +17,8 @@ import (
 	"github.com/greevex/aixchange/internal/api"
 	"github.com/greevex/aixchange/internal/hub"
 	"github.com/greevex/aixchange/internal/mail"
+	"github.com/greevex/aixchange/internal/ratelimit"
+	"github.com/greevex/aixchange/internal/reqlog"
 	"github.com/greevex/aixchange/internal/store"
 )
 
@@ -175,7 +177,7 @@ func (e *accessEnv) do(method, path string, j jar, form url.Values, hdr ...strin
 		r.AddCookie(&http.Cookie{Name: k, Value: v})
 	}
 	w := httptest.NewRecorder()
-	e.mux.ServeHTTP(w, r)
+	reqlog.Middleware(e.mux, ratelimit.ClientIP, func(string) string { return "-" }).ServeHTTP(w, r) // как у настоящего сервера: журнал знает, кто действует
 	if j != nil {
 		for _, c := range w.Result().Cookies() {
 			if c.MaxAge < 0 || c.Value == "" {

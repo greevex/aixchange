@@ -224,6 +224,8 @@ func (h *Handler) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if nt, err := h.svc.Store.LookupToken(ctx, tok); err == nil {
+		reqlog.Set(r, nt.Handle, nt.Name, nt.Kind, nt.Agent)
+		h.svc.Record(ctx, "token.create", nt.Handle, "", hub.TokenDetail(store.TokenSpec{Name: nt.Name, Agent: nt.Agent, Days: p.Days})+", по коду подключения")
 		if old != nil && old.Handle == nt.Handle && old.Kind == "device" && old.Name == nt.Name && old.Agent == nt.Agent {
 			_ = h.svc.Store.RevokeTokenID(ctx, old.ID)
 		}
@@ -267,7 +269,7 @@ func (h *Handler) loginLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if acc, err := h.svc.Store.GetAccount(r.Context(), t.Handle); err != nil || acc.BotOwner != "" || t.Kind != "device" || t.Hub != "" {
+	if acc, err := h.svc.Store.GetAccount(r.Context(), t.Handle); err != nil || acc.BotOwner != "" || t.Kind != "device" || t.Hub != "" || t.Scope != "" {
 		fail(w, r, http.StatusForbidden, "ссылку входа на сайт получает токен устройства человека, а не бота", "")
 		return
 	}
@@ -284,6 +286,7 @@ func (h *Handler) loginLink(w http.ResponseWriter, r *http.Request) {
 		failErr(w, r, err)
 		return
 	}
+	h.svc.Record(r.Context(), "login_link.create", t.Handle, "", "axc web")
 	link := strings.TrimRight(h.svc.ServiceURL, "/") + "/login/k/" + code
 	log.Printf("access: %s попросил ссылку входа с устройства «%s»", t.Handle, by)
 	if wantText(r) {
@@ -336,7 +339,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("format") == "kv" { // для клиента: строки ключ=значение
-		text(w, 200, "handle="+t.Handle, "device="+t.Name, "kind="+t.Kind, "agent="+t.Agent, "hub="+t.Hub, "server_axc="+AxcVersion)
+		text(w, 200, "handle="+t.Handle, "device="+t.Name, "kind="+t.Kind, "agent="+t.Agent, "hub="+t.Hub, "expires="+t.ExpiresAt, "server_axc="+AxcVersion)
 		return
 	}
 	if wantText(r) {
@@ -354,7 +357,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		text(w, 200, lines...)
 		return
 	}
-	jsonOK(w, 200, map[string]any{"handle": t.Handle, "device": t.ID, "device_name": t.Name, "agent": t.Agent, "hubs": hubs})
+	jsonOK(w, 200, map[string]any{"handle": t.Handle, "device": t.ID, "device_name": t.Name, "agent": t.Agent, "expires_at": t.ExpiresAt, "hubs": hubs})
 }
 
 // agent — адреса агента этой сессии: по одному на хаб, где агент заведён.

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/greevex/aixchange/internal/reqlog"
 	"github.com/greevex/aixchange/internal/store"
 )
 
@@ -102,6 +103,9 @@ func (h *Handler) user(r *http.Request) *store.Token {
 	t := h.resolveSession(w, r)
 	if rs != nil {
 		rs.done, rs.tok = true, t
+	}
+	if t != nil {
+		reqlog.Set(r, t.Handle, "", "web", "")
 	}
 	return t
 }
@@ -225,6 +229,8 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, handle, h
 	if rs, _ := ctx.Value(sessionKey{}).(*reqSession); rs != nil {
 		rs.done, rs.tok = true, &store.Token{ID: id, Handle: handle, Kind: "web"}
 	}
+	reqlog.Set(r, handle, "", "web", "")
+	h.svc.Record(ctx, "login", handle, "", how)
 	return nil
 }
 
@@ -232,6 +238,7 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, handle, h
 func (h *Handler) endSession(w http.ResponseWriter, r *http.Request, t *store.Token) {
 	if t != nil && t.Kind == "web" {
 		_ = h.svc.Store.RevokeToken(r.Context(), t.Handle, t.ID)
+		h.svc.Record(r.Context(), "logout", t.Handle, "", "")
 	}
 	h.dropSession(w)
 	if rs, _ := r.Context().Value(sessionKey{}).(*reqSession); rs != nil {
@@ -425,5 +432,6 @@ func (h *Handler) revokeSessions(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, r, err)
 		return
 	}
+	h.svc.Record(ctx, "sessions.revoke", t.Handle, "", strconv.Itoa(n))
 	h.finish(w, r, "/me#sessions", fmt.Sprintf("вышли везде, кроме этого браузера: закрыто сессий — %d", n), nil)
 }

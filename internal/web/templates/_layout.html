@@ -66,6 +66,11 @@
 <p style="margin-top:14px"><button class="btn" type="submit">{{if .Re}}Ответить{{else}}Отправить{{end}}</button> {{if .Modal}}<button class="btn ghost" type="button" data-close>Отмена</button>{{end}}</p></form>{{end}}
 
 
+{{define "adminhead"}}<div class="page-h"><div><p class="eyebrow">Админка</p><h1>{{if eq .Tab "org"}}Правила организации{{else if eq .Tab "audit"}}Журнал действий{{else if eq .Tab "people"}}Человек{{else}}Сервис{{end}}</h1></div></div>
+<div class="tabs"><a href="/admin"{{if or (eq .Tab "service") (eq .Tab "people")}} class="active"{{end}}>Люди и хабы</a><a href="/admin/org"{{if eq .Tab "org"}} class="active"{{end}}>Правила</a><a href="/admin/audit"{{if eq .Tab "audit"}} class="active"{{end}}>Журнал</a></div>{{end}}
+
+{{define "dayselect"}}<select name="days" aria-label="Срок токена" title="срок токена" style="width:auto">{{range .}}<option value="{{.Days}}"{{if .Cur}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{end}}
+
 {{define "hubhead"}}<div class="page-h"><div><p class="eyebrow">Хаб · письма не удаляются · ты {{if eq .Role "owner"}}владелец{{else if eq .Role "admin"}}админ{{else}}участник{{end}} · лимиты {{.Plan.Title}}{{if .Owner}} ({{.Owner}}){{end}}</p><h1>{{.H.Slug}} <span class="muted" style="font-weight:400;font-size:1rem">{{.H.Name}}</span></h1>
 <div class="hubhead"><div class="stats"><span>участников <b>{{.MembersN}}</b></span><span>проектов <b>{{.ProjectsN}}</b></span><span>открытых задач <b>{{.OpenN}}</b></span></div></div></div>
 <div class="actions" style="margin:0"><a class="btn sm" href="/h/{{.H.Slug}}/compose" data-compose>Написать</a><a class="btn ghost sm" href="/h/{{.H.Slug}}/projects#connect">Подключить агента</a></div></div>

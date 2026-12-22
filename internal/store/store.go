@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS events (
 `
 
 func (s *Store) migrate() error {
-	for _, ddl := range []string{schema, schemaSession, schemaWeb, schemaAdmin, schemaVault, schemaTelegram, schemaHooks, schemaOuthooks, schemaIdem, schemaFrozen, schemaLoginLinks, schemaAgents, schemaInbox, schemaWebCutoff} {
+	for _, ddl := range []string{schema, schemaSession, schemaWeb, schemaAdmin, schemaVault, schemaTelegram, schemaHooks, schemaOuthooks, schemaIdem, schemaFrozen, schemaLoginLinks, schemaAgents, schemaInbox, schemaWebCutoff, schemaOrg} {
 		if _, err := s.db.Exec(ddl); err != nil {
 			return err
 		}
@@ -100,7 +100,10 @@ func (s *Store) migrate() error {
 	if err := s.migrateAgents(); err != nil {
 		return err
 	}
-	return s.migrateInbox()
+	if err := s.migrateInbox(); err != nil {
+		return err
+	}
+	return s.migrateOrg()
 }
 
 // DeleteHub удаляет хаб из индекса и всё его состояние (репозиторий удаляет сервис).
@@ -181,6 +184,8 @@ func (s *Store) CreateBot(ctx context.Context, handle, name, owner string) error
 type Token struct {
 	ID, Handle, Name, Kind, Hub string
 	Agent                       string // не пусто — токен одного агента: действует как «человек/агент» из любого каталога
+	Scope                       string // ScopeMCP — ссылка MCP: сайт не открывает
+	ExpiresAt                   string // "" — бессрочный
 }
 
 func hashToken(t string) string {
@@ -204,17 +209,7 @@ func (s *Store) CreateToken(ctx context.Context, handle, name, kind, hub string)
 
 // CreateTokenFor — как CreateToken, но токен привязан к агенту (agent — имя проекта-слота; пусто — без привязки).
 func (s *Store) CreateTokenFor(ctx context.Context, handle, name, kind, hub, agent string) (string, error) {
-	if _, err := s.GetAccount(ctx, handle); err != nil {
-		return "", fmt.Errorf("аккаунта %s нет", handle)
-	}
-	prefix := "axd_"
-	if kind == "bot" {
-		prefix = "axb_"
-	}
-	tok := randomID(prefix, 24)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens (id, handle, name, hash, kind, hub, created_at, agent) VALUES (?,?,?,?,?,?,?,?)`,
-		randomID("d_", 8), handle, name, hashToken(tok), kind, hub, now(), agent)
-	return tok, err
+	return s.IssueToken(ctx, TokenSpec{Handle: handle, Name: name, Kind: kind, Hub: hub, Agent: agent})
 }
 
 // liveAccount — условие на аккаунт a: не отключён, а у бота — жив и не отключён его владелец. Иначе бот
@@ -226,9 +221,9 @@ const liveAccount = `a.disabled_at IS NULL AND (a.bot_owner IN ('', 'cli') OR EX
 // LookupToken находит живой токен по значению (аккаунт не отключён; у бота — и его владелец).
 func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 	t := &Token{}
-	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.hash = ? AND t.revoked_at IS NULL AND `+liveAccount, hashToken(tok)).
-		Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent)
+	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
+		WHERE t.hash = ? AND `+liveToken+` AND `+liveAccount, hashToken(tok)).
+		Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent, &t.Scope, &t.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +238,7 @@ func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 func (s *Store) TokenOwner(ctx context.Context, tok string) (string, bool) {
 	var h string
 	err := s.db.QueryRowContext(ctx, `SELECT t.handle FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.hash = ? AND t.revoked_at IS NULL AND `+liveAccount, hashToken(tok)).Scan(&h)
+		WHERE t.hash = ? AND `+liveToken+` AND `+liveAccount, hashToken(tok)).Scan(&h)
 	return h, err == nil
 }
 

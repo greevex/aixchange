@@ -21,6 +21,11 @@ type Identity struct {
 // Admin — owner или admin хаба.
 func (id Identity) Admin() bool { return id.Role == "owner" || id.Role == "admin" }
 
+// AgentGate — можно ли агенту project отправителя записать ещё n писем (0 — другое действие).
+type AgentGate interface {
+	check(project string, n int) error
+}
+
 // Policy — настройки хаба и лимиты владельца, влияющие на приём.
 type Policy struct {
 	SecretsPolicy string // allow | warn | block
@@ -37,6 +42,7 @@ type Policy struct {
 	Approvals     ApprovalLookup // подтверждение чужих задач: агент берёт и закрывает только одобренные
 	Letters       LetterLookup   // есть ли уже письмо с таким именем в хабе (имя файла уникально в пределах хаба)
 	DailyBudget   int            // 0 = без лимита; писем в сутки от участника через токены агентов (R11)
+	Agents        AgentGate      // стоп-кран и бюджет каждого агента (R15, R11); nil — не проверять
 	SentToday     int            // сколько писем участник уже отправил в этот хаб сегодня
 }
 
@@ -132,6 +138,12 @@ func Validate(ctx context.Context, repo *git.Repository, old, new plumbing.Hash,
 	}
 	res := &Result{Commits: commits}
 	newMessages := 0
+	if pol.Agents != nil && id.Agent() { // остановлены все агенты человека — никаких записей
+		if err := pol.Agents.check("", 0); err != nil {
+			return nil, err
+		}
+	}
+	byAgent := map[string]int{}
 	push := &pushState{files: map[string]bool{}, threadAdds: map[string]int{}}
 	for _, c := range commits {
 		if len(c.ParentHashes) > 1 {
@@ -163,8 +175,18 @@ func Validate(ctx context.Context, repo *git.Repository, old, new plumbing.Hash,
 			if ch.Action == Insert {
 				if loc, ok := ParsePath(ch.Path); ok && IsMessageFile(loc.Base) {
 					newMessages++
+					if pol.Agents != nil && id.Agent() {
+						if p := v.letterProject(ch.Path); p != "" {
+							byAgent[p]++
+						}
+					}
 				}
 			}
+		}
+	}
+	for p, n := range byAgent {
+		if err := pol.Agents.check(p, n); err != nil {
+			return nil, err
 		}
 	}
 	if pol.DailyBudget > 0 && id.Agent() && newMessages > 0 && pol.SentToday+newMessages > pol.DailyBudget {
@@ -254,6 +276,20 @@ func (v *commitValidator) tooBig(path string) error {
 }
 
 func (v *commitValidator) me() string { return v.id.Handle }
+
+// letterProject — агент из шапки нового письма (шапку уже проверило R4).
+func (v *commitValidator) letterProject(path string) string {
+	content, ok, err := FileContent(v.tree, path)
+	if err != nil || !ok {
+		return ""
+	}
+	m, err := ParseMessage(content)
+	if err != nil {
+		return ""
+	}
+	_, project := SplitFrom(m.From)
+	return project
+}
 
 func (v *commitValidator) check(ch Change) error {
 	switch ch.Action {

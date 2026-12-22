@@ -425,6 +425,41 @@ func (h *Handler) oldClientNote(r *http.Request, t *store.Token) string {
 	return "клиент axc устарел (с версии 0.6 письма подписывает агент, ответ — заметка): обнови — curl -fsSL " + url + "/axc -o \"$(command -v axc)\"; плагин Claude Code — claude plugin update aixchange@aixchange"
 }
 
+// expiryNote — предупреждение за неделю до конца срока токена: иначе агент однажды просто замолчит.
+func expiryNote(t *store.Token, now time.Time) string {
+	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
+	if err != nil || exp.Sub(now) > 7*24*time.Hour {
+		return ""
+	}
+	days := int(exp.Sub(now).Hours() / 24)
+	when := "сегодня"
+	if days > 0 {
+		when = fmt.Sprintf("через %d %s", days, plural(days, "день", "дня", "дней"))
+	}
+	return "срок токена «" + t.Name + "» кончается " + when + " — скажи человеку: новый код подключения на сайте, «Устройства и агенты»"
+}
+
+// agentStopped — остановлен ли агент запроса (в любом из хабов он один и тот же человек × проект); nil — работает.
+func (h *Handler) agentStopped(ctx context.Context, t *store.Token, slugs []string, id ident) *hub.AgentStop {
+	if t.Kind != "device" && t.Kind != "bot" {
+		return nil
+	}
+	seen := map[string]bool{"": true}
+	names := []string{""}
+	for _, slug := range slugs {
+		if p := h.agentIn(ctx, id, slug); !seen[p] {
+			seen[p] = true
+			names = append(names, p)
+		}
+	}
+	for _, p := range names {
+		if st := h.svc.AgentStopped(ctx, t.Handle, p); st != nil {
+			return st
+		}
+	}
+	return nil
+}
+
 func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.token(w, r)
 	if !ok {
@@ -437,6 +472,15 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	scope := q.Get("scope")
+	if st := h.agentStopped(r.Context(), t, slugs, identOf(r, t)); st != nil {
+		msg := st.Error() + " — не продолжай работу, скажи об этом человеку"
+		if wantText(r) && (scope == "new" || scope == "open") { // хук показывает агенту ответ, а не код ошибки
+			text(w, 200, "aixchange: "+msg)
+			return
+		}
+		fail(w, r, http.StatusForbidden, msg, "запускают на сайте: «Устройства и агенты»")
+		return
+	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
 	// scope=new — только не показанное этому агенту (хук UserPromptSubmit); иначе всё открытое
 	res, err := h.collect(r.Context(), t, slugs, identOf(r, t), collectOpts{
@@ -449,6 +493,9 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	h.advance(r.Context(), t, res)
 	var notes []string
 	if scope == "open" {
+		if n := expiryNote(t, time.Now()); n != "" {
+			notes = append(notes, n)
+		}
 		if n := h.oldClientNote(r, t); n != "" {
 			notes = append(notes, n)
 		}
@@ -498,6 +545,10 @@ func (h *Handler) wait(w http.ResponseWriter, r *http.Request) {
 	id := identOf(r, t)
 	opts := collectOpts{fresh: true, all: q.Get("all") == "1", since: since}
 	for {
+		if st := h.agentStopped(r.Context(), t, slugs, id); st != nil {
+			fail(w, r, http.StatusForbidden, st.Error()+" — не продолжай работу, скажи об этом человеку", "запускают на сайте: «Устройства и агенты»")
+			return
+		}
 		// каналы изменений берём до проверки: письмо, пришедшее между проверкой и ожиданием, не потеряется
 		chans := make([]<-chan struct{}, 0, len(slugs))
 		for _, slug := range slugs {

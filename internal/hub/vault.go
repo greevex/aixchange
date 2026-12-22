@@ -296,6 +296,7 @@ func (s *Service) PutSecret(ctx context.Context, slug string, repo *git.Reposito
 		return nil, err
 	}
 	sec.Ciphertext = nil
+	s.Record(ctx, "secret.put", sec.ToLabel, slug, sec.ID+" «"+sec.Label+"»")
 	return sec, nil
 }
 
@@ -360,5 +361,15 @@ func (s *Service) ReadSecret(ctx context.Context, id Identity, device string, se
 		}
 		return nil, vaultErr(410, "секрет %s уже недоступен", sec.ID)
 	}
+	s.Record(ctx, "secret.read", sec.ToLabel, sec.Hub, sec.ID+" «"+sec.Label+"», от "+sec.FromHandle)
 	return value, nil
+}
+
+// RevokeSecret отзывает секрет.
+func (s *Service) RevokeSecret(ctx context.Context, sec *store.Secret) error {
+	if err := s.Store.RevokeSecret(ctx, sec.ID); err != nil {
+		return err
+	}
+	s.Record(ctx, "secret.revoke", sec.ToLabel, sec.Hub, sec.ID+" «"+sec.Label+"»")
+	return nil
 }

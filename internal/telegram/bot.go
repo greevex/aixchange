@@ -717,6 +717,7 @@ const help = `Команды:
 /freeze <файл> — остановить тред (админ хаба); /unfreeze <файл> — снова открыть
 /invite — ссылка-приглашение в aixchange (по квоте приглашений); /invite <хаб> — в хаб (админ хаба)
 /mute <хаб> — не присылать письма и события хаба (дайджест остаётся); /mute — список; /unmute <хаб> — вернуть
+/halt @агент — остановить своего агента (без имени — всех); /resume @агент — запустить снова
 /leave <хаб> — выйти из хаба (владелец — только через сайт)
 /stats — сводка по сервису (администратор)
 /stop — отвязать чат
@@ -757,6 +758,7 @@ func (b *Bot) handle(ctx context.Context, m *message) {
 		b.reply(ctx, m.Chat.ID, "Этот чат не привязан к аккаунту aixchange. На сайте: Устройства → «Привязать Telegram».", 0)
 		return
 	}
+	ctx = hub.WithActor(ctx, handle, "Telegram")
 	if m.ReplyTo != nil && !strings.HasPrefix(text, "/") {
 		b.replyToLetter(ctx, m, handle, text)
 		return
@@ -768,6 +770,8 @@ func (b *Bot) handle(ctx context.Context, m *message) {
 		b.sendLetter(ctx, m, handle, rest)
 	case "/mute", "/unmute":
 		b.muteHub(ctx, m, handle, cmd == "/mute", strings.TrimSpace(rest))
+	case "/halt", "/resume":
+		b.haltAgent(ctx, m, handle, cmd == "/halt", rest)
 	case "/leave":
 		b.leaveHub(ctx, m, handle, strings.TrimSpace(rest))
 	case "/hubs":
@@ -812,6 +816,7 @@ func (b *Bot) handle(ctx context.Context, m *message) {
 		}
 	case "/stop":
 		_ = b.svc.Store.UnlinkTelegram(ctx, handle)
+		b.svc.Record(ctx, "telegram.unlink", handle, "", "")
 		b.reply(ctx, m.Chat.ID, "Чат отвязан от "+handle+". Привязать снова — на сайте, Устройства.", 0)
 	default:
 		b.reply(ctx, m.Chat.ID, "Аккаунт "+handle+".\n"+help, 0)
@@ -1636,4 +1641,28 @@ func (b *Bot) NotifyAdmins(ctx context.Context, text string) int {
 		}
 	}
 	return n
+}
+
+// haltAgent — стоп-кран с телефона: /halt [@агент [причина]] и /resume [@агент]. Без имени — все агенты сразу.
+func (b *Bot) haltAgent(ctx context.Context, m *message, handle string, stop bool, rest string) {
+	name, reason, _ := strings.Cut(strings.TrimSpace(rest), " ")
+	project := strings.TrimPrefix(name, "@")
+	who := "Все твои агенты"
+	if project != "" {
+		who = "Агент @" + project
+	}
+	var err error
+	if stop {
+		err = b.svc.StopAgent(ctx, handle, project, handle, reason)
+	} else {
+		err = b.svc.StartAgent(ctx, handle, project, handle, false)
+	}
+	switch {
+	case err != nil:
+		b.reply(ctx, m.Chat.ID, "Не вышло: "+errText(err), m.ID)
+	case stop:
+		b.reply(ctx, m.Chat.ID, strings.TrimSpace(who+" — стоп: писем не пишет и не получает, задачи не берёт. Запустить: /resume "+name), m.ID)
+	default:
+		b.reply(ctx, m.Chat.ID, who+" — снова в работе.", m.ID)
+	}
 }

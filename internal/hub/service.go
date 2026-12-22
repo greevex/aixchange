@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-git/go-git/v5"
@@ -33,6 +34,8 @@ type Service struct {
 	locks     map[string]*sync.Mutex
 	signals   map[string]*changeSignal
 	vault     []byte // ключ vault (см. vault.go), читается лениво
+
+	org atomic.Value // orgCache: настройки организации
 }
 
 // NewService создаёт сервис над каталогом данных.
@@ -91,6 +94,7 @@ func (s *Service) CreateHub(ctx context.Context, slug, name, history, owner stri
 	if err := s.Store.AddMember(ctx, slug, owner, "owner"); err != nil {
 		return err
 	}
+	s.Record(ctx, "hub.create", owner, slug, name)
 	repo, err := CreateRepo(s.RepoPath(slug))
 	if err != nil {
 		return err
@@ -185,6 +189,7 @@ func (s *Service) Register(ctx context.Context, handle, name, email string) erro
 	if err := s.Store.CreateAccount(ctx, handle, name, email); err != nil {
 		return err
 	}
+	s.Record(ctx, "account.create", handle, "", email)
 	if err := s.CreateHub(ctx, PersonalHub(handle), "Личный хаб "+handle, "immutable", handle, false); err != nil {
 		return fmt.Errorf("аккаунт создан, но личный хаб нет: %w", err)
 	}
@@ -199,6 +204,7 @@ func (s *Service) Audit(ctx context.Context, slug, typ string, p map[string]stri
 	if _, err := s.Store.AppendEvent(ctx, slug, typ, "", string(payload)); err == nil {
 		s.Notify(slug)
 	}
+	s.Record(ctx, typ, auditTarget(p), slug, auditDetail(p))
 }
 
 // TransferOwnership передаёт владение хабом участнику to: он становится owner, прежний владелец — admin.
@@ -227,6 +233,7 @@ func (s *Service) TransferOwnership(ctx context.Context, slug, from, to string) 
 	if _, err := s.Store.AppendEvent(ctx, slug, "hub.transferred", "", string(payload)); err == nil {
 		s.Notify(slug)
 	}
+	s.Record(ctx, "hub.transferred", to, slug, "от "+from)
 	if s.Alerts != nil {
 		_ = s.Alerts.SendTo(ctx, to, fmt.Sprintf("Теперь ты владелец хаба %s (передал %s): настройки, лимиты (по твоему аккаунту) и удаление хаба — на тебе. %s/h/%s/settings", slug, from, s.ServiceURL, slug))
 	}
@@ -290,7 +297,11 @@ func (s *Service) AssignBotOwner(ctx context.Context, bot, to string) error {
 	if err := s.livePerson(ctx, to); err != nil {
 		return err
 	}
-	return s.Store.SetBotOwner(ctx, bot, to)
+	if err := s.Store.SetBotOwner(ctx, bot, to); err != nil {
+		return err
+	}
+	s.Record(ctx, "bot.owner", bot, "", "→ "+to)
+	return nil
 }
 
 // Handover передаёт общие хабы и ботов человека from человеку to (личный хаб остаётся личным) и возвращает,
@@ -320,7 +331,7 @@ func (s *Service) Handover(ctx context.Context, from, to, by string) (hubs, bots
 		return hubs, bots, err
 	}
 	for _, b := range list {
-		if err := s.Store.SetBotOwner(ctx, b.Handle, to); err != nil {
+		if err := s.AssignBotOwner(ctx, b.Handle, to); err != nil {
 			return hubs, bots, err
 		}
 		bots = append(bots, b.Handle)
@@ -350,7 +361,11 @@ func (s *Service) DeleteAccount(ctx context.Context, handle string) error {
 			return fmt.Errorf("личный хаб %s: %w", slug, err)
 		}
 	}
-	return s.Store.DeleteAccount(ctx, handle)
+	if err := s.Store.DeleteAccount(ctx, handle); err != nil {
+		return err
+	}
+	s.Record(ctx, "account.delete", handle, "", "")
+	return nil
 }
 
 func (s *Service) DeleteHub(ctx context.Context, slug string) error {
@@ -362,6 +377,7 @@ func (s *Service) DeleteHub(ctx context.Context, slug string) error {
 	if err := s.Store.DeleteHub(ctx, slug); err != nil {
 		return err
 	}
+	s.Record(ctx, "hub.delete", "", slug, "")
 	return os.RemoveAll(s.RepoPath(slug))
 }
 
@@ -518,6 +534,7 @@ func (s *Service) CreateBot(ctx context.Context, slug, handle, name, owner strin
 		_ = s.Store.DeleteAccount(ctx, handle)
 		return err
 	}
+	s.Record(ctx, "bot.create", handle, slug, "владелец "+owner)
 	return nil
 }
 

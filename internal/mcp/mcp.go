@@ -37,7 +37,10 @@ const (
 func New(api http.Handler, version string) *Handler { return &Handler{api: api, version: version} }
 
 // Register вешает /mcp.
-func (h *Handler) Register(mux *http.ServeMux) { mux.Handle("/mcp", h) }
+func (h *Handler) Register(mux *http.ServeMux) {
+	mux.Handle("/mcp", h)
+	mux.Handle("/mcp/k/{key}", h) // ссылка с зашитым ключом
+}
 
 const protocolVersion = "2025-06-18"
 
@@ -98,6 +101,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "aixchange mcp: только POST (Streamable HTTP без SSE-потока)", http.StatusMethodNotAllowed)
 		return
+	}
+	if key := r.PathValue("key"); key != "" { // ссылка MCP: ключ — в адресе, заголовок клиенту не нужен
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+key)
+		// 404, а не 401: на 401 клиенты начинают искать OAuth, которого здесь нет
+		if st, _ := h.call(r, http.MethodGet, "/v1/me", nil, "", nil); st == http.StatusUnauthorized || st == http.StatusTooManyRequests {
+			http.Error(w, "aixchange mcp: ссылка не действует — её отозвали или кончился срок; новая — на сайте, «Устройства и агенты»", http.StatusNotFound)
+			return
+		}
 	}
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="aixchange"`)

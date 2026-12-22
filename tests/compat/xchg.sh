@@ -759,8 +759,26 @@ run ca "$TLB" "$API/me"; assert_contains "$OUT" "leaver-bot"; ok "передан
 run A hub set-owner leaver-hub alice; assert_contains "$OUT" "alice — владелец хаба leaver-hub"
 run curl -s -b "$CJ" -o /dev/null -w '%{http_code}' -d "csrf=$C" -d "to=heir" "$WEB/admin/hubs/leaver-hub/owner"; assert_eq "$OUT" 303 "владелец хаба из админки"
 run A hub show leaver-hub; assert_contains "$OUT" "heir"
-run curl -s -b "$CJ" -L -d "csrf=$C" -d "do=delete" "$WEB/admin/users/heir"; assert_contains "$OUT" "владеет хабами: leaver-hub"
-run curl -s -b "$CJ" -L -d "csrf=$C" -d "do=handover" -d "to=alice" "$WEB/admin/users/heir"; assert_contains "$OUT" "передано хабов 1, ботов 1"
+run curl -s -b "$CJ" -L -d "csrf=$C" "$WEB/admin/people/heir/delete"; assert_contains "$OUT" "владеет хабами: leaver-hub"
+THR=$(A token create heir --name heir-laptop --days 30 | tail -1)
+run ca "$TA" -X POST -H 'Content-Type: text/markdown' --data-binary '# Доделать отчёт' "$API/hubs/leaver-hub/messages?to=heir&slug=pass&kind=task&as_person=1"; assert_contains "$OUT" "people/heir/"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "to=alice" "$WEB/admin/people/heir/offboard"; assert_contains "$OUT" "доступ закрыт"; assert_contains "$OUT" "хабов — 1, ботов — 1, открытых задач — 1"
+run curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $THR" "$API/me"; assert_eq "$OUT" 401 "токен ушедшего не работает"
+run ca "$TA" "$API/inbox?hub=leaver-hub"; assert_contains "$OUT" "Доделать отчёт"; ok "открытая задача у преемника"
+
+t "организация: ссылка MCP с ключом, стоп-кран агента, правила, журнал действий"
+run curl -s -b "$CJ" -d "csrf=$C" -d "agent=claude" -d "hub=work" -d "days=30" "$WEB/me/mcp"; MCPL=$(printf '%s' "$OUT" | grep -oE 'http://[^"< ]*/mcp/k/axd_[a-z2-7]+' | head -1); [ -n "$MCPL" ] && ok "ссылка MCP выдана" || fail "нет ссылки MCP"
+run curl -s -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"to":"work:bob","title":"Письмо по ссылке","body":"текст","kind":"note"}}}' "$MCPL"; assert_contains "$OUT" "_alice-claude_"
+run curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}' "${MCPL%?????}zzzzz"; assert_eq "$OUT" 404 "чужой ключ — 404, без приглашения к OAuth"
+grep -q '/mcp/k/axd_' "$SB/server.log" && fail "ключ MCP попал в журнал сервера" || ok "ключа MCP в журнале сервера нет"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "project=claude" -d "do=stop" "$WEB/me/agents/ctl"; assert_contains "$OUT" "агент остановлен"
+run curl -s -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inbox","arguments":{}}}' "$MCPL"; assert_contains "$OUT" "остановлен"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "token_days=90" -d "token_days_max=365" -d "audit_days=30" "$WEB/admin/org"; assert_contains "$OUT" "правила сохранены"
+run A token create alice --name forever --days 0; assert_eq "$RC" 1 "бессрочный при потолке 365"; assert_contains "$OUT" "не дольше 365"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "audit_days=30" "$WEB/admin/org"; assert_contains "$OUT" "правила сохранены"
+run A token create alice --name forever --days 0; assert_eq "$RC" 0 "без потолка бессрочные разрешены"
+run curl -s -b "$CJ" "$WEB/admin/audit"; assert_contains "$OUT" "агент остановлен"; assert_contains "$OUT" "уход человека"; assert_contains "$OUT" "изменены правила"
+run curl -s -b "$CJ" "$WEB/admin/audit.csv?action=token."; assert_contains "$OUT" "token.create"; assert_not_contains "$OUT" "axd_"
 
 t "reindex при остановленном сервере: письма на месте, события без коммита переживают пересборку"
 kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true

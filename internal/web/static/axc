@@ -4,7 +4,7 @@
 # Нужны bash ≥ 3.2 и curl; без jq и python. Linux, macOS (BSD sed/awk), Git Bash на Windows.
 set -euo pipefail
 
-VERSION="0.6.2"
+VERSION="0.6.3"
 CONF_DIR="${AIXCHANGE_CONF_DIR:-$HOME/.config/aixchange}"
 CONF="$CONF_DIR/config"
 AUTH_FILE="$CONF_DIR/auth"   # заголовок авторизации для curl -K: токен не виден в аргументах (ps)

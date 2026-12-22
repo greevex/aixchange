@@ -233,6 +233,9 @@ func (s *Service) Send(ctx context.Context, slug string, repo *git.Repository, i
 // Forward — «xchg forward»: копия письма новым письмом от id в хаб slug (тот же или другой) с пометкой
 // forwarded_from; оригинал не трогается. Тело — как у xchg: пояснение, строка «forwarded from», текст.
 func (s *Service) Forward(ctx context.Context, slug string, repo *git.Repository, id Identity, srcHub, srcPath, srcContent, to, note, project string) (*SendResult, error) {
+	if err := s.CheckForward(ctx, srcHub, slug); err != nil {
+		return nil, err
+	}
 	m, err := ParseMessage(srcContent)
 	if err != nil {
 		return nil, &RuleError{Rule: "R4", Msg: "исходное письмо: " + err.Error()}
@@ -268,6 +271,11 @@ func (s *Service) Move(ctx context.Context, slug string, repo *git.Repository, i
 	}
 	if row == nil {
 		return "", &RuleError{Rule: "R3", Msg: "файл " + file + " не найден в хабе (axc inbox)"}
+	}
+	if id.Agent() && project != "" {
+		if err := (agentGate{ctx: ctx, s: s, handle: id.Handle}).check(project, 0); err != nil {
+			return "", err
+		}
 	}
 	if row.Kind != "task" {
 		return "", &RuleError{Rule: "R7", Msg: "заметки не берут и не закрывают — их читают (axc seen)"}

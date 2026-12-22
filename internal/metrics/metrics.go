@@ -85,7 +85,7 @@ func classOf(path string) string {
 		return "git"
 	case strings.HasPrefix(path, "/v1/"):
 		return "api"
-	case path == "/mcp":
+	case path == "/mcp", strings.HasPrefix(path, "/mcp/"):
 		return "mcp"
 	case strings.HasPrefix(path, "/static/"), path == "/axc", path == "/skill":
 		return "static"

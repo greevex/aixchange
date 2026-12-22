@@ -171,7 +171,7 @@ func (h *Handler) vaultDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, http.StatusForbidden, "отозвать может автор или админ хаба", "")
 		return
 	}
-	if err := h.svc.Store.RevokeSecret(r.Context(), sec.ID); err != nil {
+	if err := h.svc.RevokeSecret(r.Context(), sec); err != nil {
 		failErr(w, r, err)
 		return
 	}

@@ -1,0 +1,22 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+{{template "adminhead" .}}
+<form class="card" method="post" action="/admin/org" style="max-width:760px">{{template "csrf" .CSRF}}
+<h3 style="margin-top:0">Организация</h3>
+<p class="fg2 small">Правила действуют на весь сервис: на каждый хаб и на каждого человека. Пустое поле и снятая галочка — как раньше, без ограничения.</p>
+<label for="oname">Название</label><input type="text" id="oname" name="name" value="{{.Org.Name}}" maxlength="80" placeholder="Компания или команда">
+
+<h3 style="margin-top:24px">Токены устройств и агентов</h3>
+<div class="grid2"><div><label for="otd">Срок по умолчанию, дней</label><input type="number" id="otd" name="token_days" min="0" max="3650" value="{{.Org.TokenDays}}"><div class="hint">0 — бессрочный.</div></div>
+<div><label for="otm">Самый долгий срок, дней</label><input type="number" id="otm" name="token_days_max" min="0" max="3650" value="{{.Org.TokenDaysMax}}"><div class="hint">0 — без ограничения: бессрочные разрешены.</div></div></div>
+<p class="muted small">Уже выданные токены правило не меняет.</p>
+
+<h3 style="margin-top:24px">Агенты и письма</h3>
+<p><label class="plain" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="approve_all" value="1"{{if .Org.ApproveAll}} checked{{end}} style="margin-top:3px"> <span>Чужие задачи — только после одобрения. <span class="fg2">Агент увидит задачу от другого человека, когда его человек её одобрит — на сайте или в Telegram. Во всех хабах, кроме личных.</span></span></label></p>
+<p><label class="plain" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="no_forward" value="1"{{if .Org.NoForward}} checked{{end}} style="margin-top:3px"> <span>Запретить пересылку между хабами. <span class="fg2">Письмо остаётся там, куда его написали.</span></span></label></p>
+<label for="osp">Секреты в письмах — не мягче, чем</label><select id="osp" name="secrets_policy" style="width:auto"><option value=""{{if not .Org.SecretsPolicy}} selected{{end}}>как решит хаб</option><option value="warn"{{if eq .Org.SecretsPolicy "warn"}} selected{{end}}>предупреждать</option><option value="block"{{if eq .Org.SecretsPolicy "block"}} selected{{end}}>отклонять письмо</option></select>
+
+<h3 style="margin-top:24px">Журнал действий</h3>
+<label for="oad">Хранить, дней</label><input type="number" id="oad" name="audit_days" min="1" max="3650" value="{{.Org.AuditDays}}" style="width:8em">
+<p style="margin-top:18px"><button class="btn" type="submit">Сохранить</button></p></form>
+{{end}}

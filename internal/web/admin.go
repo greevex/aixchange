@@ -61,6 +61,7 @@ func (h *Handler) newUserInvite(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, r, err)
 		return
 	}
+	h.svc.Record(r.Context(), "invite.create", "", "", "в сервис")
 	h.redirectOK(w, r, "/me", "приглашение создано")
 }
 
@@ -78,6 +79,7 @@ func (h *Handler) revokeUserInvite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = h.svc.Store.RevokeInvite(r.Context(), r.PathValue("code"))
+	h.svc.Record(r.Context(), "invite.revoke", "", "", "")
 	http.Redirect(w, r, "/me", http.StatusSeeOther)
 }
 
@@ -240,7 +242,7 @@ func (h *Handler) admin(w http.ResponseWriter, r *http.Request) {
 		linkRows = append(linkRows, row)
 	}
 	d := map[string]any{
-		"Title": "админка", "Nav": "admin", "Accounts": accounts, "Hubs": hubRows, "Plans": plans, "Invites": invites, "Links": linkRows,
+		"Title": "админка", "Nav": "admin", "Tab": "service", "Accounts": accounts, "Hubs": hubRows, "Plans": plans, "Invites": invites, "Links": linkRows,
 	}
 	if h.Mail != nil {
 		st := h.Mail.Status()
@@ -261,7 +263,7 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := r.PathValue("handle")
-	if r.FormValue("do") == "delete" {
+	if r.FormValue("do") == "delete" { // боты; человека удаляют на его странице
 		if who == t.Handle {
 			h.redirectErr(w, r, "/admin", "себя удалять нельзя")
 			return
@@ -273,24 +275,12 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 		h.redirectOK(w, r, "/admin", "аккаунт "+who+" удалён")
 		return
 	}
-	if r.FormValue("do") == "handover" {
-		to := strings.ToLower(strings.TrimSpace(r.FormValue("to")))
-		hubs, bots, err := h.svc.Handover(r.Context(), who, to, t.Handle)
-		if err != nil {
-			h.redirectErr(w, r, "/admin", err.Error())
-			return
-		}
-		log.Printf("access: %s передал дела %s → %s: хабы %v, боты %v", t.Handle, who, to, hubs, bots)
-		h.redirectOK(w, r, "/admin", fmt.Sprintf("%s → %s: передано хабов %d, ботов %d", who, to, len(hubs), len(bots)))
-		return
-	}
 	if owner := strings.ToLower(strings.TrimSpace(r.FormValue("bot_owner"))); owner != "" {
 		if acc, err := h.svc.Store.GetAccount(r.Context(), who); err == nil && acc.BotOwner != "" && acc.BotOwner != owner {
 			if err := h.svc.AssignBotOwner(r.Context(), who, owner); err != nil {
 				h.redirectErr(w, r, "/admin", err.Error())
 				return
 			}
-			log.Printf("access: %s передал бота %s: %s → %s", t.Handle, who, acc.BotOwner, owner)
 		}
 	}
 	quota, err := strconv.Atoi(strings.TrimSpace(r.FormValue("invite_quota")))
@@ -302,7 +292,7 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 	if who == t.Handle {
 		admin, disabled = true, false // себя не разжаловать и не отключить: админка осталась бы без хозяина
 	}
-	if err := h.svc.Store.SetAccount(r.Context(), who, r.FormValue("plan"), quota, admin, disabled); err != nil {
+	if err := h.svc.UpdateAccount(r.Context(), who, r.FormValue("plan"), quota, admin, disabled); err != nil {
 		h.redirectErr(w, r, "/admin", err.Error())
 		return
 	}
@@ -322,6 +312,7 @@ func (h *Handler) adminUser(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_, _ = h.svc.Store.RevokeLoginLinks(r.Context(), who, "email") // неподтверждённая смена почты больше не действует
+			h.svc.Record(r.Context(), "account.email", who, "", acc.Email+" → "+email)
 			log.Printf("access: %s сменил почту аккаунта %s", t.Handle, who)
 		}
 	}
@@ -339,7 +330,6 @@ func (h *Handler) adminHubOwner(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/admin", err.Error())
 		return
 	}
-	log.Printf("access: %s назначил владельцем хаба %s — %s", t.Handle, slug, to)
 	h.redirectOK(w, r, "/admin", to+" — владелец хаба "+slug)
 }
 
@@ -374,6 +364,7 @@ func (h *Handler) adminPlan(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/admin", err.Error())
 		return
 	}
+	h.svc.Record(r.Context(), "limits.update", p.Name, "", "")
 	h.redirectOK(w, r, "/admin", "лимиты "+p.Name+" сохранены")
 }
 
@@ -383,6 +374,7 @@ func (h *Handler) adminInviteRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.svc.Store.RevokeInvite(r.Context(), r.PathValue("code"))
+	h.svc.Record(r.Context(), "invite.revoke", "", "", "")
 	h.redirectOK(w, r, "/admin", "приглашение отозвано")
 }
 

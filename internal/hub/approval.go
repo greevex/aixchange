@@ -16,6 +16,9 @@ func (id Identity) Agent() bool { return id.Kind == "device" || id.Kind == "bot"
 
 // ApprovalOn — требуется ли участнику handle одобрять чужие задачи (настройка хаба или его собственная).
 func (s *Service) ApprovalOn(ctx context.Context, slug, handle string) bool {
+	if s.Org(ctx).ApproveAll && slug != PersonalHub(handle) {
+		return true
+	}
 	if on, _ := s.Store.HubApproval(ctx, slug); on {
 		return true
 	}
