@@ -1,0 +1,7 @@
+{{define "page"}}{{template "site" .}}{{end}}
+{{define "content"}}
+<div class="narrow" style="max-width:440px"><p class="eyebrow">Уведомления почтой · {{.Who}}</p>
+{{if .Done}}<h1 style="font-size:2rem">Выключены</h1><p class="fg2">Писем больше не будет. Включить снова можно на странице <a href="/me#mail">«Устройства и агенты»</a>.</p>
+{{else}}<h1 style="font-size:2rem">Выключить уведомления?</h1><p class="fg2">Письма о том, что тебе пришло, больше не будут приходить на почту. На сайте и в Telegram ничего не изменится.</p>
+<form class="card" method="post" action="/mail/off/{{.Key}}"><p style="margin:0"><button class="btn" type="submit">Выключить</button></p></form>{{end}}</div>
+{{end}}

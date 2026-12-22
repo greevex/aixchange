@@ -64,6 +64,10 @@ const tgLinkGone = "ссылка для входа не подошла, исте
 // или нет, а сообщение уходит в фоне — ни по тексту, ни по времени ответа не узнать, чей Telegram привязан.
 // Без сессии, поэтому под лимитом входов по адресу; на один логин — не чаще раза в минуту.
 func (h *Handler) loginTelegram(w http.ResponseWriter, r *http.Request) {
+	if h.ssoOnly(r.Context()) {
+		http.Redirect(w, r, "/login?error=sso", http.StatusSeeOther)
+		return
+	}
 	ip := ratelimit.ClientIP(r)
 	if !loginLimiter.Allow("tg:" + ip) { // отдельно от неудачных входов: они не должны закрывать этот путь
 		http.Error(w, tooManyLogins, http.StatusTooManyRequests)
@@ -130,6 +134,10 @@ func (h *Handler) loginTelegramUse(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := ratelimit.ClientIP(r)
 	ctx := r.Context()
+	if h.ssoOnly(ctx) {
+		http.Redirect(w, r, "/login?error=sso", http.StatusSeeOther)
+		return
+	}
 	handle, err := h.svc.Store.UseTelegramCode(ctx, code, "login")
 	if err != nil {
 		loginLimiter.Allow(ip)

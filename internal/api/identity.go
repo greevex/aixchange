@@ -232,6 +232,14 @@ func (h *Handler) fileSession(w http.ResponseWriter, r *http.Request, t *store.T
 // addrHub выбирает хаб для адреса to, когда клиент его не назвал: префикс «хаб:» в самом адресе; иначе
 // единственный хаб, где адрес существует; all и me без префикса идут в хаб по умолчанию (для me — в личный).
 // При неоднозначности — отказ со списком хабов и тем, кто прочитает письмо в каждом.
+// directHub — хаб личной переписки по адресу без «dm:». Токену на один хаб она недоступна.
+func (h *Handler) directHub(ctx context.Context, t *store.Token, to string) (slug, addr string, err error) {
+	if t.Hub != "" || t.Kind == "bot" {
+		return "", "", &apiError{http.StatusForbidden, "личное письмо — от человека или его агента: этот токен выдан на один хаб", ""}
+	}
+	return h.svc.DirectAddr(ctx, t.Handle, to)
+}
+
 func (h *Handler) addrHub(r *http.Request, t *store.Token, to, defaultHub string) (slug, addr string, err error) {
 	allowed, err := h.hubsOf(r, t)
 	if err != nil {
@@ -240,6 +248,9 @@ func (h *Handler) addrHub(r *http.Request, t *store.Token, to, defaultHub string
 	if len(allowed) == 0 {
 		return "", "", &apiError{http.StatusForbidden, "у " + t.Handle + " нет ни одного хаба", "тебя ещё никуда не пригласили"}
 	}
+	if rest, ok := strings.CutPrefix(to, hub.DirectPrefix+":"); ok {
+		return h.directHub(r.Context(), t, rest)
+	}
 	if i := strings.Index(to, ":"); i > 0 {
 		for _, s := range allowed {
 			if s == to[:i] {
@@ -247,10 +258,17 @@ func (h *Handler) addrHub(r *http.Request, t *store.Token, to, defaultHub string
 			}
 		}
 	}
-	if len(allowed) == 1 {
+	ctx := r.Context()
+	direct := h.svc.Store.DirectPeers(ctx, t.Handle) // личная переписка — только по адресу dm:<логин>, сама не выбирается
+	common := allowed[:0:0]
+	for _, s := range allowed {
+		if direct[s] == "" {
+			common = append(common, s)
+		}
+	}
+	if allowed = common; len(allowed) == 1 {
 		return allowed[0], to, nil
 	}
-	ctx := r.Context()
 	type cand struct {
 		slug    string
 		readers int

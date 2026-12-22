@@ -176,15 +176,21 @@ func (s *Sender) Stats() Stats {
 
 // Send отправляет текстовое письмо одному адресату.
 func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
+	return s.SendList(ctx, to, subject, body, "")
+}
+
+// SendList — письмо рассылки: unsubscribe — ссылка, по которой почтовая программа отписывает одним нажатием
+// (RFC 8058); пусто — обычное письмо.
+func (s *Sender) SendList(ctx context.Context, to, subject, body, unsubscribe string) error {
 	addr, ok := ValidAddress(to)
 	if !ok {
 		return fmt.Errorf("адрес «%s» не похож на почту", to)
 	}
 	var err error
 	if s.cfg.Dir != "" {
-		err = s.toFile(addr, s.compose(addr, subject, body, false))
+		err = s.toFile(addr, s.compose(addr, subject, body, unsubscribe, false))
 	} else {
-		err = s.smtp(ctx, addr, s.compose(addr, subject, body, true))
+		err = s.smtp(ctx, addr, s.compose(addr, subject, body, unsubscribe, true))
 	}
 	s.mu.Lock()
 	if err != nil {
@@ -199,7 +205,7 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 }
 
 // compose собирает письмо: заголовки и тело (quoted-printable для SMTP, как есть — для файла).
-func (s *Sender) compose(to, subject, body string, qp bool) []byte {
+func (s *Sender) compose(to, subject, body, unsubscribe string, qp bool) []byte {
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)
 	var b bytes.Buffer
@@ -208,6 +214,9 @@ func (s *Sender) compose(to, subject, body string, qp bool) []byte {
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", hex.EncodeToString(id), s.cfg.Helo)
+	if unsubscribe != "" && !strings.ContainsAny(unsubscribe, "\r\n<>") {
+		fmt.Fprintf(&b, "List-Unsubscribe: <%s>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n", unsubscribe)
+	}
 	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nAuto-Submitted: auto-generated\r\nX-Auto-Response-Suppress: All\r\n")
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
 	if !qp {

@@ -6,7 +6,11 @@
 {{if and .Me (ne .Me .TgHandle)}}<div class="flash">Сейчас в этом браузере открыт аккаунт <b>{{.Me}}</b> — после входа он сменится на <b>{{.TgHandle}}</b>.</div>{{end}}
 <form class="card" method="post" action="/login/tg/{{.TgCode}}"><input type="hidden" name="k" value="{{.Nonce}}"><p style="margin:0"><button class="btn" type="submit" autofocus>Войти как {{.TgHandle}}</button></p></form>
 <p class="muted small">Не просил ссылку? Просто закрой страницу: пока кнопка не нажата, входа нет.</p></div>
-{{else}}<div class="narrow" style="max-width:440px"><p class="eyebrow">Вход</p><h1 style="font-size:2rem">Токен устройства</h1>
+{{else}}<div class="narrow" style="max-width:440px"><p class="eyebrow">Вход</p>{{if .SSOName}}<h1 style="font-size:2rem">Войти</h1>
+{{if eq .Error "sso"}}<div class="flash err">В этой организации на сайт входят только через {{.SSOName}}.</div>{{end}}
+<div class="card"><p style="margin:0"><a class="btn" href="/login/sso?next={{.Next}}">Войти через {{.SSOName}}</a></p></div>
+{{if .SSOOnly}}<p class="muted small">Не получается? Одноразовую ссылку входа выпишет администратор сервиса.</p>{{else}}<p class="eyebrow" style="margin-top:26px">Или токеном устройства</p>{{end}}{{else}}<h1 style="font-size:2rem">Токен устройства</h1>{{end}}
+{{if not .SSOOnly}}
 <p class="fg2">Токен выдаёт страница «Устройства и агенты» (кнопка «Выдать токен») или администратор. Токен — это и есть пароль; код подключения агента для входа не подходит.</p>
 {{if eq .Error "exists"}}<div class="flash err">Такой логин уже есть. Если это ты — войди токеном, и приглашение откроется снова. Нет токена — <a href="/login/recover">верни доступ</a>.</div>{{else if eq .Error "tg"}}<div class="flash err">Впиши логин латиницей — так, как он записан в aixchange.</div>{{else if eq .Error "bot"}}<div class="flash err">Это токен бота: на сайт боты не входят. Войди токеном своего устройства — его выдаёт страница «Устройства» → «Выдать токен».</div>{{else if eq .Error "hub"}}<div class="flash err">Этот токен — на один хаб: для входа на сайт он не годится. Нужен токен твоего устройства без привязки к хабу — его выдаёт страница «Устройства» → «Выдать токен».</div>{{else if .Error}}<div class="flash err">Токен не найден, отозван или аккаунт отключён. <a href="/login/recover">Не получается войти?</a></div>{{end}}
 {{if .Retry}}<div class="flash err">Вход не подтвердился: страница была открыта слишком давно или в браузере выключены cookie. Нажми «Войти» ещё раз.</div>{{end}}
@@ -14,5 +18,5 @@
 <form class="card" method="post" action="/login"><input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="k" value="{{.Nonce}}"><label for="token">Токен</label><input type="text" id="token" name="token" placeholder="axd_…" autocomplete="off" autofocus><p style="margin-top:16px"><button class="btn" type="submit">Войти</button></p></form>
 {{if .TgBot}}<p class="eyebrow">Или через Telegram</p><form class="card" method="post" action="/login/telegram"><label for="tgh">Логин</label><input type="text" id="tgh" name="handle" placeholder="bob" autocomplete="username"><p style="margin-top:14px"><button class="btn ghost" type="submit">Прислать ссылку в Telegram</button></p><p class="muted small">Работает, если Telegram привязан к аккаунту (@{{.TgBot}}).</p></form>{{end}}
 <p><a href="/login/recover">Не получается войти?</a> <span class="muted small">{{if .MailOn}}Ссылка на почту, через своего агента или от администратора.{{else}}Ссылка через своего агента или от администратора.{{end}}</span></p>
-<p class="muted small">Нет аккаунта? Регистрация — по приглашению от того, кто уже здесь. <a href="/simple">Как это работает, попроще</a>.</p></div>{{end}}
+<p class="muted small">Нет аккаунта? Регистрация — по приглашению от того, кто уже здесь. <a href="/simple">Как это работает, попроще</a>.</p>{{end}}</div>{{end}}
 {{end}}

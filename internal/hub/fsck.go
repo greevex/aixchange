@@ -34,6 +34,18 @@ const (
 	fsckMaxChain = 1_000_000  // коммитов в цепочке первого родителя
 )
 
+// errNotFF — присланное не продолжает main; для хаба с переписанной историей текст меняет checkObjects.
+var errNotFF = rule("R1", "только fast-forward: сделай git pull --rebase и повтори (xchg sync)")
+
+// checkObjects — CheckObjects с отказом для хаба, где удаляли письмо: старому клону rebase не поможет забыть его.
+func checkObjects(repo *git.Repository, old, new plumbing.Hash, rewritten bool) ([]plumbing.Hash, error) {
+	objs, err := CheckObjects(repo, old, new)
+	if rewritten && errors.Is(err, errNotFF) {
+		err = rule("R1", "история хаба переписана: администратор удалил письмо. Возьми хаб заново (git clone; xchg hub remote) и отправь своё ещё раз")
+	}
+	return objs, err
+}
+
 // CheckObjects проверяет целостность обновления old→new и возвращает объекты, которые оно приносит: коммиты,
 // изменённые деревья и файлы (их переносят из карантина в хаб). Отказ — RuleError (R1 — не fast-forward или
 // слияние, R2 — объекты и деревья, R11 — размер файла).
@@ -137,7 +149,7 @@ func (f *fsck) commits(old, new plumbing.Hash) ([]*object.Commit, error) {
 				return nil, rule("R1", "коммиты слияния не принимаются: только линейная история (git pull --rebase)")
 			}
 			if len(c.ParentHashes) == 0 || len(out) >= fsckMaxChain {
-				return nil, rule("R1", "только fast-forward: сделай git pull --rebase и повтори (xchg sync)")
+				return nil, errNotFF
 			}
 			out = append(out, c)
 			cur = c.ParentHashes[0]

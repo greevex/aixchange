@@ -653,3 +653,40 @@ func TestDeviceLoginLink(t *testing.T) {
 		t.Fatalf("частые запросы ссылки должны упереться в лимит: %d", last)
 	}
 }
+
+// Уведомления почтой: включение подтверждает адрес, отписка — по ссылке из письма: открытие страницы ничего не
+// меняет, кнопка (или почтовая программа, без cookie и Origin) выключает; чужая подпись не подходит.
+func TestMailNotifySettings(t *testing.T) {
+	ctx := context.Background()
+	e := newAccessEnv(t, true)
+	bob := e.login("bob")
+	mustContain(t, e.do("GET", "/me", bob, nil).Body.String(), "Уведомления почтой")
+	e.do("POST", "/me/mail", bob, url.Values{"csrf": {e.csrf(bob)}, "mode": {"daily"}})
+	m := e.mail.wait(t, 1)
+	mustContain(t, e.do("GET", "/me", bob, nil).Body.String(), "Почта не подтверждена")
+	i := strings.Index(m.Body, "/me/email/")
+	if m.To != "bob@example.org" || i < 0 {
+		t.Fatalf("письмо: %+v", m)
+	}
+	e.do("GET", strings.Fields(m.Body[i:])[0], bob, nil)
+	if p := e.st.MailPref(ctx, "bob"); !p.Confirmed || p.Mode != "daily" {
+		t.Fatalf("после подтверждения: %+v", p)
+	}
+	off := strings.TrimPrefix(e.h.MailOffURL("bob"), "http://x.test")
+	mustContain(t, e.do("GET", off, jar{}, nil).Body.String(), "Выключить уведомления?")
+	if e.st.MailPref(ctx, "bob").Mode != "daily" {
+		t.Error("открытие ссылки отписало")
+	}
+	forged := strings.Replace(off, "/bob.", "/alice.", 1)
+	if w := e.do("POST", forged, jar{}, url.Values{"List-Unsubscribe": {"One-Click"}}); w.Code != http.StatusNotFound {
+		t.Errorf("чужая подпись: %d", w.Code)
+	}
+	if w := e.do("POST", off, jar{}, url.Values{"List-Unsubscribe": {"One-Click"}}); w.Code != 200 || e.st.MailPref(ctx, "bob").Mode != "" {
+		t.Errorf("отписка: %d %+v", w.Code, e.st.MailPref(ctx, "bob"))
+	}
+	// без почты на сервере настройки нет
+	e2 := newAccessEnv(t, false)
+	if strings.Contains(e2.do("GET", "/me", e2.login("bob"), nil).Body.String(), "Уведомления почтой") {
+		t.Error("настройка видна без почты")
+	}
+}

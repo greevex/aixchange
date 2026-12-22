@@ -1,0 +1,27 @@
+{{define "page"}}{{template "app" .}}{{end}}
+{{define "content"}}
+{{template "adminhead" .}}
+{{$csrf := .CSRF}}{{$people := .People}}{{$hubs := .AllHubs}}{{$sso := .SSOName}}
+<p class="fg2" style="max-width:760px">Группа — это отдел или команда: кто в ней, тот состоит в её хабах. Вышел из группы — вышел и из хабов, куда попал только через неё; кого пригласили в хаб лично, того группа не трогает.{{if $sso}} Состав может приходить из {{$sso}}: впиши, как группа называется там, — состав обновится при входе человека.{{end}}</p>
+<datalist id="people">{{range $people}}{{if and (not .BotOwner) (not .Disabled)}}<option value="{{.Handle}}">{{.Name}}</option>{{end}}{{end}}</datalist>
+{{range .Groups}}{{$g := .}}<div class="card" id="g-{{.Name}}" style="max-width:860px;margin-bottom:18px">
+<h3 style="margin-top:0">{{if .Title}}{{.Title}} {{end}}<code>{{.Name}}</code></h3>
+<div class="grid2"><div><p class="eyebrow">Люди · {{len .Members}}</p>
+{{range .Members}}<div style="display:flex;gap:8px;align-items:baseline;margin:4px 0"><span style="flex:1;min-width:0"><a href="/admin/people/{{.Handle}}">{{.Handle}}</a> <span class="muted small">{{.Name}}{{if .SSO}} · из {{if $sso}}{{$sso}}{{else}}SSO{{end}}{{end}}</span></span>{{if .Manual}}<form method="post" action="/admin/groups/{{$g.Name}}/remove">{{template "csrf" $csrf}}<input type="hidden" name="handle" value="{{.Handle}}"><button class="btn ghost xs" type="submit" title="убрать из группы">убрать</button></form>{{end}}</div>{{else}}<p class="muted small">Пока никого.</p>{{end}}
+<form method="post" action="/admin/groups/{{.Name}}/add" style="display:flex;gap:8px;margin-top:10px">{{template "csrf" $csrf}}<input type="text" name="handle" list="people" placeholder="логин" aria-label="Логин человека" autocomplete="off" required><button class="btn ghost sm" type="submit">Добавить</button></form></div>
+<div><p class="eyebrow">Хабы · {{len .Hubs}}</p>
+{{range .Hubs}}<div style="display:flex;gap:8px;align-items:baseline;margin:4px 0"><span style="flex:1;min-width:0"><code>{{.Hub}}</code> <span class="muted small">{{if eq .Role "admin"}}админ{{else}}участник{{end}}</span></span><form method="post" action="/admin/groups/{{$g.Name}}/hub" data-confirm="Забрать у группы хаб {{.Hub}}? Кто попал в него только через неё, выйдет.">{{template "csrf" $csrf}}<input type="hidden" name="hub" value="{{.Hub}}"><button class="btn ghost xs" type="submit">забрать</button></form></div>{{else}}<p class="muted small">Пока ни одного.</p>{{end}}
+<form method="post" action="/admin/groups/{{.Name}}/hub" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">{{template "csrf" $csrf}}<select name="hub" aria-label="Хаб" style="width:auto">{{range $hubs}}<option value="{{.Slug}}">{{.Slug}}</option>{{end}}</select><select name="role" aria-label="Роль" style="width:auto"><option value="member">участник</option><option value="admin">админ</option></select><button class="btn ghost sm" type="submit">Дать</button></form></div></div>
+<details style="margin-top:14px"><summary class="muted small">Название{{if $sso}} и имя в {{$sso}}{{end}}</summary>
+<form method="post" action="/admin/groups">{{template "csrf" $csrf}}<input type="hidden" name="name" value="{{.Name}}">
+<div class="grid2"><div><label for="t-{{.Name}}">Название</label><input type="text" id="t-{{.Name}}" name="title" value="{{.Title}}" maxlength="80"></div>
+<div><label for="s-{{.Name}}">Имя группы в SSO</label><input type="text" id="s-{{.Name}}" name="sso_name" value="{{.SSOName}}"></div></div>
+<p style="margin-top:12px"><button class="btn ghost sm" type="submit">Сохранить</button></p></form>
+<form method="post" action="/admin/groups/{{.Name}}/delete" data-confirm="Удалить группу {{.Name}}? Кто состоит в хабах только через неё, выйдет из них.">{{template "csrf" $csrf}}<button class="btn ghost xs danger" type="submit">удалить группу</button></form></details></div>
+{{else}}<p class="muted">Групп пока нет.</p>{{end}}
+<form class="card" method="post" action="/admin/groups" style="max-width:860px">{{template "csrf" .CSRF}}<h3 style="margin-top:0">Новая группа</h3>
+<div class="grid2"><div><label for="gn">Имя, латиницей</label><input type="text" id="gn" name="name" placeholder="backend" required></div>
+<div><label for="gt">Название</label><input type="text" id="gt" name="title" placeholder="Отдел разработки" maxlength="80"></div></div>
+<label for="gs">Имя группы в SSO</label><input type="text" id="gs" name="sso_name" placeholder="backend"><div class="hint">{{if $sso}}Как группа называется в {{$sso}}. {{else}}Понадобится, когда подключишь вход через SSO. {{end}}Пусто — людей добавляешь здесь.</div>
+<p style="margin-top:14px"><button class="btn" type="submit">Создать</button></p></form>
+{{end}}

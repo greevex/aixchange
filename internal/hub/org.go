@@ -23,6 +23,13 @@ type Org struct {
 	NoForward     bool   // пересылка писем между хабами запрещена
 	SecretsPolicy string // не мягче этой политики секретов в письмах: "" | warn | block
 	AuditDays     int    // сколько дней хранить журнал действий
+
+	// вход через SSO (действуют, только когда SSO подключён в окружении сервера)
+	SSOOnly       bool   // на сайт — только через SSO; запасной вход — ссылка администратора
+	SSONoCreate   bool   // незнакомым аккаунт не заводить: только привязанные
+	SSOLinkEmail  bool   // при первом входе привязывать к аккаунту с той же почтой
+	SSODays       int    // раз в сколько дней подтверждать вход; 0 — не нужно
+	SSOAdminGroup string // группа поставщика входа, чьи люди — администраторы сервиса
 }
 
 // Ключи настроек в базе.
@@ -30,6 +37,8 @@ const (
 	orgName, orgTokenDays, orgTokenDaysMax     = "org_name", "token_days", "token_days_max"
 	orgApproveAll, orgNoForward, orgSecretsMin = "approve_all", "no_forward", "secrets_policy"
 	orgAuditDays                               = "audit_days"
+	orgSSOOnly, orgSSONoCreate, orgSSOLink     = "sso_only", "sso_no_create", "sso_link_email"
+	orgSSODays, orgSSOAdmins                   = "sso_days", "sso_admin_group"
 	defaultAuditDays                           = 365
 	orgCacheTTL                                = 5 * time.Second // CLI меняет настройки мимо процесса сервера
 )
@@ -52,7 +61,8 @@ func (s *Service) Org(ctx context.Context) Org {
 	}
 	n := func(k string) int { v, _ := strconv.Atoi(m[k]); return v }
 	o := Org{Name: m[orgName], TokenDays: n(orgTokenDays), TokenDaysMax: n(orgTokenDaysMax), ApproveAll: m[orgApproveAll] == "1",
-		NoForward: m[orgNoForward] == "1", SecretsPolicy: m[orgSecretsMin], AuditDays: n(orgAuditDays)}
+		NoForward: m[orgNoForward] == "1", SecretsPolicy: m[orgSecretsMin], AuditDays: n(orgAuditDays),
+		SSOOnly: m[orgSSOOnly] == "1", SSONoCreate: m[orgSSONoCreate] == "1", SSOLinkEmail: m[orgSSOLink] == "1", SSODays: n(orgSSODays), SSOAdminGroup: m[orgSSOAdmins]}
 	if o.AuditDays <= 0 {
 		o.AuditDays = defaultAuditDays
 	}
@@ -73,6 +83,10 @@ func (s *Service) SaveOrg(ctx context.Context, o Org, by string) error {
 	case o.AuditDays < 0 || o.AuditDays > maxDays:
 		return fmt.Errorf("журнал хранится от 1 до %d дней", maxDays)
 	}
+	if o.SSODays < 0 || o.SSODays > maxDays {
+		return fmt.Errorf("подтверждать вход — раз в 1–%d дней, 0 — не нужно", maxDays)
+	}
+	o.SSOAdminGroup = strings.TrimSpace(o.SSOAdminGroup)
 	o.Name = strings.Join(strings.Fields(o.Name), " ")
 	if len([]rune(o.Name)) > 80 {
 		o.Name = string([]rune(o.Name)[:80])
@@ -95,7 +109,8 @@ func (s *Service) SaveOrg(ctx context.Context, o Org, by string) error {
 	}
 	var changed []string
 	for _, kv := range [][2]string{{orgName, o.Name}, {orgTokenDays, num(o.TokenDays)}, {orgTokenDaysMax, num(o.TokenDaysMax)}, {orgApproveAll, flag(o.ApproveAll)},
-		{orgNoForward, flag(o.NoForward)}, {orgSecretsMin, o.SecretsPolicy}, {orgAuditDays, num(o.AuditDays)}} {
+		{orgNoForward, flag(o.NoForward)}, {orgSecretsMin, o.SecretsPolicy}, {orgAuditDays, num(o.AuditDays)}, {orgSSOOnly, flag(o.SSOOnly)}, {orgSSONoCreate, flag(o.SSONoCreate)},
+		{orgSSOLink, flag(o.SSOLinkEmail)}, {orgSSODays, num(o.SSODays)}, {orgSSOAdmins, o.SSOAdminGroup}} {
 		if was[kv[0]] == kv[1] {
 			continue
 		}
@@ -105,6 +120,11 @@ func (s *Service) SaveOrg(ctx context.Context, o Org, by string) error {
 		changed = append(changed, fmt.Sprintf("%s: «%s» → «%s»", kv[0], was[kv[0]], kv[1]))
 	}
 	s.org.Store(orgCache{})
+	if was[orgSSODays] != num(o.SSODays) {
+		if err := s.Store.RecountSSOUntil(ctx, o.SSODays); err != nil {
+			return err
+		}
+	}
 	if len(changed) > 0 {
 		s.Record(ctx, "settings.update", "", "", strings.Join(changed, "; "))
 	}
@@ -151,6 +171,9 @@ func WithActor(ctx context.Context, handle, via string) context.Context {
 // Record дописывает журнал действий: кто (аккаунт запроса, WithActor или CLI), что, с кем или чем, в каком хабе.
 // Секреты и тексты писем сюда не попадают. Сбой записи действие не отменяет, но виден в журнале сервера.
 func (s *Service) Record(ctx context.Context, action, target, hub, detail string) {
+	if strings.HasPrefix(hub, DirectPrefix+"-") { // с кем человек переписывается лично, журнал не раскрывает
+		hub, target = "личная переписка", ""
+	}
 	a := store.AuditRow{Action: action, Target: target, Hub: hub, Detail: detail}
 	in, ok := ctx.Value(actorKey{}).(reqlog.Info)
 	if !ok {
@@ -220,6 +243,9 @@ func (s *Service) UpdateAccount(ctx context.Context, handle, plan string, quota 
 	}
 	if was.Disabled != disabled {
 		s.Record(ctx, map[bool]string{true: "account.disable", false: "account.enable"}[disabled], handle, "", "")
+		if !disabled {
+			s.SyncGroups(ctx, handle)
+		}
 	}
 	if was.IsAdmin != admin {
 		s.Record(ctx, map[bool]string{true: "admin.grant", false: "admin.revoke"}[admin], handle, "", "")

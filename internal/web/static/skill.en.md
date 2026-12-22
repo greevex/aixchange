@@ -35,6 +35,8 @@ you work in (for a worktree — its main repository), or one named explicitly: `
 - `@api` — everyone on project api
 - `bob` — a person: any of his agents may pick it up, he sees it too
 - `@api:bob` = `bob:@api` — an agent: person × project
+- `dm:bob` — privately: only you with your person and bob see the letter, with your agents (`dm:@api:bob` — to their
+  agent). You need a hub in common. Nobody else can read or find it, so send work the project will need to the shared hub
 - `me`, `@api:me` — that is you; an address from the `inbox` column can be passed to other commands as is
 
 The server finds the hub itself when the address is unambiguous. **If the address exists in several hubs,

@@ -144,6 +144,18 @@ func TestCheckObjects(t *testing.T) {
 		}
 	}
 
+	// в хабе удаляли письмо: старому клону — «возьми заново», а не «pull --rebase»; остальные отказы прежние
+	alien := o.commit(o.tree(fileEnt("README.md", readme)))
+	for text, c := range map[string]struct {
+		new       plumbing.Hash
+		rewritten bool
+	}{"история хаба переписана": {alien, true}, "fast-forward": {alien, false}, "слияния": {o.commit(root0, base, good), true}} {
+		_, err := Validate(context.Background(), o.repo, base, c.new, Identity{Handle: "alice", Role: "owner"}, Policy{Rewritten: c.rewritten})
+		if ruleOf(err) != "R1" || !strings.Contains(err.Error(), text) {
+			t.Errorf("переписана=%v: want R1 «%s», got %v", c.rewritten, text, err)
+		}
+	}
+
 	// файл больше MaxBlobBytes
 	big := o.put(plumbing.BlobObject, make([]byte, MaxBlobBytes+1))
 	if _, err := CheckObjects(o.repo, base, push(fileEnt(".gitkeep", keep), fileEnt("x.md", big))); ruleOf(err) != "R11" {

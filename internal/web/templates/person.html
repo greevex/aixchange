@@ -19,6 +19,9 @@
 {{range .Tokens}}<tr><td>{{.Name}}{{if .Agent}} <code>@{{.Agent}}</code>{{end}}{{if .Scope}} <span class="pill">MCP</span>{{end}}</td><td>{{if .Hub}}{{.Hub}}{{else}}<span class="muted">все</span>{{end}}</td><td>{{if .Expires}}{{.Expires}}{{else}}<span class="muted">бессрочный</span>{{end}}</td><td class="muted small">{{.Seen}}</td></tr>{{else}}<tr><td colspan="4" class="empty">токенов нет</td></tr>{{end}}</table>
 <form method="post" action="/admin/people/{{$p.Handle}}/revoke-all" data-confirm="Отозвать все токены и сессии {{$p.Handle}}? Все агенты и браузеры отключатся, человеку придётся войти заново." style="margin-top:10px">{{template "csrf" $csrf}}<button class="btn ghost sm" type="submit">Отозвать все токены и сессии</button></form>
 
+{{if .SSOID}}<h2><span class="num">SSO</span>Вход через {{if .SSOName}}{{.SSOName}}{{else}}SSO{{end}}</h2><p class="fg2 small">{{.SSOID.Name}} · {{.SSOID.Email}} · последний вход {{day .SSOID.LastLoginAt}}</p>
+<form method="post" action="/admin/people/{{$p.Handle}}/sso-unlink" data-confirm="Снять привязку? При следующем входе человек привяжется заново по правилам организации.">{{template "csrf" $csrf}}<button class="btn ghost sm" type="submit">Отвязать</button></form>{{end}}
+{{if .PGroups}}<h2><span class="num">ГРУППЫ</span>Группы</h2><p>{{range .PGroups}}<a href="/admin/groups#g-{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
 <h2><span class="num">ХАБЫ</span>Хабы</h2>
 <table><tr><th>хаб</th><th>роль</th></tr>{{$pers := .Personal}}{{range .PHubs}}<tr><td><code>{{.Slug}}</code> <span class="muted">{{.Name}}</span></td><td>{{if eq .Slug $pers}}<span class="muted">личный</span>{{else if eq .Role "owner"}}<b>владелец</b>{{else if eq .Role "admin"}}админ{{else}}участник{{end}}</td></tr>{{else}}<tr><td colspan="2" class="empty">хабов нет</td></tr>{{end}}</table>
 {{if .PBots}}<h2><span class="num">БОТЫ</span>Боты</h2><p>{{range .PBots}}<code>{{.Handle}}</code> {{end}}</p>{{end}}

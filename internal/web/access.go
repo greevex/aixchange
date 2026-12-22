@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -122,6 +123,13 @@ func (h *Handler) loginLinkUse(w http.ResponseWriter, r *http.Request) {
 		}
 		h.fail(w, r, http.StatusGone, linkGone)
 		return
+	}
+	if h.ssoOnly(ctx) && l.Kind != "admin" && (l.Kind != "mail" || l.CreatedBy == selfIssued) { // запасной вход — только от администратора
+		http.Redirect(w, r, "/login?error=sso", http.StatusSeeOther)
+		return
+	}
+	if l.Kind == "admin" { // приостановленному по сроку SSO ссылка администратора открывает доступ до следующего входа
+		_ = h.svc.Store.ResetSSOUntil(ctx, l.Handle)
 	}
 	if acc, err := h.svc.Store.GetAccount(ctx, l.Handle); err != nil || acc.BotOwner != "" || h.svc.Store.AccountDisabled(ctx, l.Handle) {
 		h.fail(w, r, http.StatusForbidden, "аккаунт "+l.Handle+" отключён — напиши администратору")
@@ -412,6 +420,12 @@ func (h *Handler) meEmail(w http.ResponseWriter, r *http.Request) {
 		h.redirectOK(w, r, back, "почта сохранена: "+addr)
 		return
 	}
+	h.sendEmailConfirm(w, r, t, addr, back)
+}
+
+// sendEmailConfirm шлёт на адрес ссылку подтверждения; почта сменится (или подтвердится), когда её откроют.
+func (h *Handler) sendEmailConfirm(w http.ResponseWriter, r *http.Request, t *store.Token, addr, back string) {
+	ctx := r.Context()
 	if !emailLimiter.Allow(t.Handle) {
 		h.redirectErr(w, r, back, "слишком часто: письмо с подтверждением можно просить раз в пару минут")
 		return
@@ -462,6 +476,7 @@ func (h *Handler) meEmailConfirm(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/me#access", err.Error())
 		return
 	}
+	_ = h.svc.Store.ConfirmEmail(ctx, t.Handle, l.Data)
 	h.svc.Record(r.Context(), "account.email", t.Handle, "", "→ "+l.Data)
 	log.Printf("access: %s сменил почту", t.Handle)
 	if prev, ok := mail.ValidAddress(old); ok && h.Mail != nil && !strings.EqualFold(prev, l.Data) { // прежний адрес узнаёт о смене
@@ -472,4 +487,60 @@ func (h *Handler) meEmailConfirm(w http.ResponseWriter, r *http.Request) {
 		}(t.Handle, prev)
 	}
 	h.redirectOK(w, r, "/me#access", "почта подтверждена: "+l.Data)
+}
+
+// --- уведомления почтой -------------------------------------------------------------------------------
+
+// mailNotify меняет частоту уведомлений. Адрес ещё не подтверждён — уходит письмо с подтверждением, а уведомления
+// начнутся после него.
+func (h *Handler) mailNotify(w http.ResponseWriter, r *http.Request) {
+	t := h.require(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	const back = "/me#mail"
+	mode := r.FormValue("mode")
+	if h.Mail == nil || (mode != store.MailOff && mode != store.MailSoon && mode != store.MailDaily) {
+		h.redirectErr(w, r, back, "письма с этого сервера не отправляются")
+		return
+	}
+	p := h.svc.Store.MailPref(r.Context(), t.Handle)
+	if mode != store.MailOff && p.Email == "" {
+		h.redirectErr(w, r, back, "сначала укажи почту — выше, в «Как вернуться на сайт»")
+		return
+	}
+	if err := h.svc.Store.SetMailMode(r.Context(), t.Handle, mode); err != nil {
+		h.internal(w, r, err)
+		return
+	}
+	if mode != store.MailOff && !p.Confirmed {
+		h.sendEmailConfirm(w, r, t, p.Email, back)
+		return
+	}
+	h.redirectOK(w, r, back, map[string]string{store.MailOff: "уведомления почтой выключены", store.MailSoon: "письма будут приходить пачкой, не чаще раза в четверть часа", store.MailDaily: "сводка будет приходить раз в день утром"}[mode])
+}
+
+// MailOffURL — ссылка отписки: подписана, входа не требует.
+func (h *Handler) MailOffURL(handle string) string {
+	return h.publicURL + "/mail/off/" + handle + "." + h.sign("mailoff:"+handle)
+}
+
+// mailOff отписывает по ссылке из письма. Открытие страницы ничего не меняет (ссылки в письмах открывают и
+// проверяльщики), отписывает кнопка — или сама почтовая программа (POST по RFC 8058, без cookie).
+func (h *Handler) mailOff(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	i := strings.LastIndexByte(key, '.')
+	if i < 0 || !hmac.Equal([]byte(key[i+1:]), []byte(h.sign("mailoff:"+key[:i]))) {
+		h.notFound(w, r)
+		return
+	}
+	noStore(w)
+	done := r.Method == http.MethodPost
+	if done {
+		if err := h.svc.Store.SetMailMode(r.Context(), key[:i], store.MailOff); err != nil {
+			h.internal(w, r, err)
+			return
+		}
+	}
+	h.render(w, "mailoff", h.page(nil, map[string]any{"Title": "уведомления почтой", "Who": key[:i], "Done": done, "Key": key}))
 }

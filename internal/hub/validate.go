@@ -43,6 +43,7 @@ type Policy struct {
 	Letters       LetterLookup   // есть ли уже письмо с таким именем в хабе (имя файла уникально в пределах хаба)
 	DailyBudget   int            // 0 = без лимита; писем в сутки от участника через токены агентов (R11)
 	Agents        AgentGate      // стоп-кран и бюджет каждого агента (R15, R11); nil — не проверять
+	Rewritten     bool           // историю хаба переписывали (удаление письма): старый клон надо взять заново
 	SentToday     int            // сколько писем участник уже отправил в этот хаб сегодня
 }
 
@@ -104,7 +105,7 @@ func Validate(ctx context.Context, repo *git.Repository, old, new plumbing.Hash,
 	}
 	// целостность и форма деревьев (fsck.go): объекты на месте, только файлы и каталоги с допустимыми
 	// именами — до правил, которые читают одни письма
-	if _, err := CheckObjects(repo, old, new); err != nil {
+	if _, err := checkObjects(repo, old, new, pol.Rewritten); err != nil {
 		return nil, err
 	}
 	if old.IsZero() {
@@ -130,7 +131,7 @@ func Validate(ctx context.Context, repo *git.Repository, old, new plumbing.Hash,
 		return nil, err
 	}
 	if !ff {
-		return nil, rule("R1", "только fast-forward: сделай git pull --rebase и повтори (xchg sync)")
+		return nil, errNotFF
 	}
 	commits, err := CommitsBetween(repo, old, new, pol.MaxCommits)
 	if err != nil {

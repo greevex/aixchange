@@ -93,6 +93,14 @@ func (h *Handler) orgSave(w http.ResponseWriter, r *http.Request) {
 	o.Name, o.TokenDays, o.TokenDaysMax = r.FormValue("name"), n("token_days"), n("token_days_max")
 	o.ApproveAll, o.NoForward = r.FormValue("approve_all") == "1", r.FormValue("no_forward") == "1"
 	o.SecretsPolicy, o.AuditDays = r.FormValue("secrets_policy"), n("audit_days")
+	if h.SSO != nil { // без подключённого SSO этих полей в форме нет
+		o.SSOOnly, o.SSONoCreate, o.SSOLinkEmail = r.FormValue("sso_only") == "1", r.FormValue("sso_create") != "1", r.FormValue("sso_link_email") == "1"
+		o.SSODays, o.SSOAdminGroup = n("sso_days"), r.FormValue("sso_admin_group")
+		if o.SSOOnly && h.svc.Store.SSOOf(r.Context(), t.Handle) == nil {
+			h.redirectErr(w, r, "/admin/org", "сначала сам войди через "+h.ssoName()+" (привязка — на странице «Устройства и агенты»): иначе после выхода ты не вернёшься")
+			return
+		}
+	}
 	if err := h.svc.SaveOrg(r.Context(), o, t.Handle); err != nil {
 		h.redirectErr(w, r, "/admin/org", err.Error())
 		return
@@ -115,13 +123,14 @@ var auditNames = map[string]string{
 	"member.joined": "вступил в хаб", "member.left": "вышел из хаба", "member.removed": "исключён из хаба", "member.role": "роль в хабе",
 	"invite.create": "создано приглашение", "invite.revoke": "отозвано приглашение",
 	"secret.put": "положен секрет", "secret.read": "прочитан секрет", "secret.revoke": "отозван секрет",
-	"limits.update": "изменён набор лимитов", "settings.update": "изменены правила", "telegram.link": "привязан Telegram", "telegram.unlink": "отвязан Telegram",
+	"limits.update": "изменён набор лимитов", "letter.erased": "удалено письмо", "mail.off": "уведомления почтой выключены", "sso.link": "привязан SSO", "sso.unlink": "отвязан SSO",
+	"group.update": "изменена группа", "group.delete": "удалена группа", "group.join": "добавлен в группу", "group.leave": "убран из группы", "group.hub": "хаб группы", "settings.update": "изменены правила", "telegram.link": "привязан Telegram", "telegram.unlink": "отвязан Telegram",
 }
 
 // auditGroups — отбор журнала: начало действия и название.
 func auditGroups() [][2]string {
 	return [][2]string{{"log", "входы и выходы"}, {"token.", "токены"}, {"agent.", "агенты"}, {"account.", "аккаунты"}, {"admin.", "права администратора"}, {"bot.", "боты"},
-		{"hub.", "хабы"}, {"member.", "участники хабов"}, {"invite.", "приглашения"}, {"secret.", "секреты"}, {"settings.", "правила"}}
+		{"hub.", "хабы"}, {"group.", "группы"}, {"sso.", "привязки SSO"}, {"member.", "участники хабов"}, {"invite.", "приглашения"}, {"letter.", "удалённые письма"}, {"secret.", "секреты"}, {"settings.", "правила"}}
 }
 
 type auditView struct {
@@ -244,6 +253,9 @@ func (h *Handler) personPage(w http.ResponseWriter, r *http.Request) {
 	type hubRow struct{ Slug, Name, Role string }
 	var hubRows []hubRow
 	for _, hb := range hubs {
+		if hb.Kind == store.KindDirect { // с кем человек переписывается лично, администратору знать незачем
+			continue
+		}
 		role := ""
 		if m, err := h.svc.Store.GetMember(ctx, hb.Slug, who); err == nil {
 			role = m.Role
@@ -253,7 +265,7 @@ func (h *Handler) personPage(w http.ResponseWriter, r *http.Request) {
 	chat, _ := h.svc.Store.TelegramChat(ctx, who)
 	people, _ := h.svc.Store.ListAccounts(ctx)
 	h.render(w, "person", withFlash(w, r, h.page(t, map[string]any{"Title": who, "Nav": "admin", "Tab": "people", "P": acc, "Tokens": tokens, "Sessions": sessions, "PHubs": hubRows,
-		"Personal": hub.PersonalHub(who), "PBots": h.myBots(ctx, who), "PAgents": h.myAgents(ctx, who, devices), "AllStopped": h.svc.AgentStopped(ctx, who, ""), "HasTg": chat != nil,
+		"Personal": hub.PersonalHub(who), "PBots": h.myBots(ctx, who), "PAgents": h.myAgents(ctx, who, devices), "AllStopped": h.svc.AgentStopped(ctx, who, ""), "HasTg": chat != nil, "SSOID": h.svc.Store.SSOOf(ctx, who), "PGroups": groupsOf(h, ctx, who),
 		"People": people, "Self": who == t.Handle})))
 }
 
@@ -309,6 +321,13 @@ func (h *Handler) personAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.redirectOK(w, r, "/admin", "аккаунт "+who+" удалён")
+	case "sso-unlink":
+		if err := h.svc.Store.UnlinkSSO(ctx, who); err != nil {
+			h.redirectErr(w, r, back, err.Error())
+			return
+		}
+		h.svc.Record(ctx, "sso.unlink", who, "", "")
+		h.redirectOK(w, r, back, "привязка к "+h.ssoName()+" снята: при следующем входе человек привяжется заново")
 	case "agent":
 		if err := h.agentCtl(r, who, t.Handle, true); err != nil {
 			h.redirectErr(w, r, back, err.Error())
@@ -318,6 +337,30 @@ func (h *Handler) personAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.notFound(w, r)
 	}
+}
+
+// adminErase — удаление письма администратором сервиса в хабе, где он не участник: по хабу и имени файла, не
+// читая письма. Действие видно в журнале и в ленте хаба.
+func (h *Handler) adminErase(w http.ResponseWriter, r *http.Request) {
+	t := h.adminSession(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	slug, file := strings.TrimSpace(r.FormValue("hub")), strings.TrimSpace(r.FormValue("file"))
+	if s, f, ok := strings.Cut(file, ":"); ok && slug == "" {
+		slug, file = s, f
+	}
+	file = file[strings.LastIndexByte(file, '/')+1:]
+	if _, err := h.svc.Store.GetHub(r.Context(), slug); err != nil {
+		h.redirectErr(w, r, "/admin#erase", "хаба «"+slug+"» нет")
+		return
+	}
+	res, err := h.svc.EraseLetter(r.Context(), slug, file, t.Handle, r.FormValue("reason"))
+	if err != nil {
+		h.redirectErr(w, r, "/admin#erase", err.Error())
+		return
+	}
+	h.redirectOK(w, r, "/admin#erase", erasedText(res))
 }
 
 // --- стоп-кран и бюджет агента ------------------------------------------------------------------------
@@ -387,4 +430,80 @@ func (h *Handler) newMCPLink(w http.ResponseWriter, r *http.Request) {
 	}
 	noStore(w)
 	h.render(w, "mcplink", h.page(t, map[string]any{"Title": "ссылка MCP", "Nav": "me", "Link": h.publicURL + "/mcp/k/" + tok, "Agent": agent, "Hub": slug, "Days": days}))
+}
+
+func groupsOf(h *Handler, ctx context.Context, who string) []string {
+	list, _ := h.svc.Store.GroupsOf(ctx, who)
+	return list
+}
+
+// --- группы -------------------------------------------------------------------------------------------
+
+func (h *Handler) groupsPage(w http.ResponseWriter, r *http.Request) {
+	t := h.adminSession(w, r)
+	if t == nil {
+		return
+	}
+	ctx := r.Context()
+	groups, err := h.svc.Store.ListGroups(ctx)
+	if err != nil {
+		h.internal(w, r, err)
+		return
+	}
+	accounts, _ := h.svc.Store.ListAccounts(ctx)
+	all, _ := h.svc.Store.ListHubStats(ctx)
+	var hubs []store.HubStats
+	for _, hb := range all {
+		if hb.Owner == "" || hb.Slug != hub.PersonalHub(hb.Owner) {
+			hubs = append(hubs, hb)
+		}
+	}
+	h.render(w, "groups", withFlash(w, r, h.page(t, map[string]any{"Title": "группы", "Nav": "admin", "Tab": "groups", "Groups": groups, "People": accounts, "AllHubs": hubs})))
+}
+
+func (h *Handler) groupSave(w http.ResponseWriter, r *http.Request) {
+	t := h.adminSession(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	if err := h.svc.SaveGroup(r.Context(), r.FormValue("name"), r.FormValue("title"), r.FormValue("sso_name")); err != nil {
+		h.redirectErr(w, r, "/admin/groups", err.Error())
+		return
+	}
+	h.redirectOK(w, r, "/admin/groups", "группа сохранена")
+}
+
+func (h *Handler) groupAction(w http.ResponseWriter, r *http.Request) {
+	t := h.adminSession(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	ctx, name := r.Context(), r.PathValue("name")
+	who, slug := strings.TrimSpace(r.FormValue("handle")), strings.TrimSpace(r.FormValue("hub"))
+	msg := "сделано"
+	var err error
+	switch r.PathValue("action") {
+	case "add":
+		err = h.svc.SetGroupMember(ctx, name, who, true)
+		msg = who + " в группе " + name
+	case "remove":
+		err = h.svc.SetGroupMember(ctx, name, who, false)
+		msg = who + " убран из группы " + name
+	case "hub":
+		var a, d int
+		a, d, err = h.svc.SetGroupHub(ctx, name, slug, r.FormValue("role"))
+		msg = fmt.Sprintf("хаб %s: участий добавлено — %d, снято — %d", slug, a, d)
+	case "delete":
+		var n int
+		n, err = h.svc.DeleteGroup(ctx, name)
+		msg = fmt.Sprintf("группа %s удалена, участий снято — %d", name, n)
+	default:
+		h.notFound(w, r)
+		return
+	}
+	if err != nil {
+		h.redirectErr(w, r, "/admin/groups", err.Error())
+		return
+	}
+	h.redirectOK(w, r, "/admin/groups#g-"+name, msg)
 }

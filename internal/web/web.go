@@ -52,6 +52,7 @@ type Handler struct {
 	Telegram Notifier  // бот, если настроен (см. telegram.go)
 	Outhooks Outhooker // доставка исходящих вебхуков (кнопка «Проверить»)
 	Mail     Mailer    // почта, если настроена: ссылка входа письмом, подтверждение адреса (см. access.go)
+	SSO      *SSO      // вход через поставщика (OpenID Connect), если настроен (см. sso.go)
 }
 
 // Outhooker — проверочная доставка исходящего вебхука.
@@ -62,11 +63,12 @@ type Outhooker interface {
 // New создаёт обработчик; secret подписывает cookie, publicURL — адрес для инструкций.
 func New(svc *hub.Service, secret []byte, publicURL string) *Handler {
 	funcs := template.FuncMap{
-		"rel":     relTime,
-		"body":    renderBody,
-		"sender":  sender,
-		"evlabel": eventsLabel,
-		"lower":   strings.ToLower,
+		"hublabel": hub.HubLabel,
+		"rel":      relTime,
+		"body":     renderBody,
+		"sender":   sender,
+		"evlabel":  eventsLabel,
+		"lower":    strings.ToLower,
 		"day": func(s string) string {
 			if len(s) >= 10 {
 				return s[:10]
@@ -148,6 +150,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("GET /login", h.loginPage)
 	route("POST /login", h.login)
 	route("POST /logout", h.logout)
+	route("GET /login/sso", h.ssoStart)
+	route("GET /login/sso/callback", h.ssoCallback)
+	route("POST /me/sso/unlink", h.ssoUnlink)
+	route("GET /admin/groups", h.groupsPage)
+	route("POST /admin/groups", h.groupSave)
+	route("POST /admin/groups/{name}/{action}", h.groupAction)
 	route("POST /login/telegram", h.loginTelegram)
 	route("GET /login/tg/{code}", h.loginTelegramPage) // ссылка из Telegram: страница подтверждения, код гасит POST
 	route("POST /login/tg/{code}", h.loginTelegramUse)
@@ -166,6 +174,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /inbox/bulk", h.bulk) // «Закрыть отмеченные» в списках входящих и хаба
 	route("GET /_sidebar", h.sidebarFragment)
 	route("GET /hubs", h.hubs)
+	route("POST /dm", h.openDirect) // личная переписка с человеком
 	route("POST /hubs", h.createHub)
 	route("GET /h/{hub}", h.hubLetters)
 	route("GET /h/{hub}/live", h.hubLive)
@@ -217,6 +226,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /me/telegram/mute", h.telegramMute)
 	route("POST /me/email", h.meEmail)
 	route("GET /me/email/{code}", h.meEmailConfirm)
+	route("POST /me/mail", h.mailNotify)
+	route("GET /mail/off/{key}", h.mailOff)
+	route("POST /mail/off/{key}", h.mailOff)
 	// админка
 	route("GET /admin", h.admin)
 	route("POST /admin/users/{handle}", h.adminUser)
@@ -224,6 +236,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /admin/mail/test", h.adminMailTest)
 	route("POST /admin/hubs/{hub}/delete", h.adminHubDelete)
 	route("POST /admin/hubs/{hub}/owner", h.adminHubOwner)
+	route("POST /admin/letters/erase", h.adminErase)
 	route("GET /admin/org", h.orgPage)
 	route("POST /admin/org", h.orgSave)
 	route("GET /admin/audit", h.auditPage)
@@ -323,7 +336,7 @@ func (h *Handler) renderPart(w http.ResponseWriter, name, part string, data map[
 
 // page — общие данные страницы: сессия, CSRF, адреса, боковая панель (для залогиненного).
 func (h *Handler) page(t *store.Token, extra map[string]any) map[string]any {
-	d := map[string]any{"Lang": "ru", "Me": "", "URL": h.publicURL, "CSRF": "", "IsAdmin": false, "TgBot": h.botName(), "MailOn": h.Mail != nil, "AssetV": h.assetV,
+	d := map[string]any{"Lang": "ru", "Me": "", "URL": h.publicURL, "CSRF": "", "IsAdmin": false, "TgBot": h.botName(), "MailOn": h.Mail != nil, "AssetV": h.assetV, "SSOName": h.ssoName(), "SSOOnly": h.ssoOnly(context.Background()),
 		"Host": strings.TrimPrefix(strings.TrimPrefix(h.publicURL, "https://"), "http://"), "Title": "aixchange", "Nav": "", "HubSlug": "", "Q": "", "SB": &sidebar{}}
 	if t != nil {
 		d["Me"] = t.Handle
@@ -470,6 +483,10 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back+"&retry=1", http.StatusSeeOther)
 		return
 	}
+	if h.ssoOnly(r.Context()) {
+		http.Redirect(w, r, back+"&error=sso", http.StatusSeeOther)
+		return
+	}
 	t, err := h.svc.Store.LookupToken(r.Context(), strings.TrimSpace(r.FormValue("token")))
 	if err != nil {
 		if !loginLimiter.Allow(ip) {
@@ -586,6 +603,10 @@ func (h *Handler) registerByInvite(w http.ResponseWriter, r *http.Request, inv *
 			return
 		}
 		email = addr
+	}
+	if h.ssoOnly(ctx) {
+		h.redirectErr(w, r, back, ssoOnlyMsg+": войди через "+h.ssoName()+" — и приглашение откроется снова")
+		return
 	}
 	h.regMu.Lock()
 	defer h.regMu.Unlock()
@@ -820,7 +841,7 @@ func eventsLabel(events string) string {
 	}
 	names := map[string]string{
 		"message.created": "письма", "task.claimed": "взято", "task.done": "закрыто", "task.released": "отпущено", "task.moved": "перенос",
-		"task.approved": "одобрено", "task.overdue": "просрочено", "attachment.added": "вложения", "thread.limit": "лимит треда",
+		"task.approved": "одобрено", "task.overdue": "просрочено", "task.escalated": "без ответа", "letter.erased": "письмо удалено", "attachment.added": "вложения", "thread.limit": "лимит треда",
 		"thread.frozen": "заморозка", "thread.unfrozen": "разморозка", "budget.exhausted": "бюджет", "project.added": "проекты",
 		"slot.added": "агенты", "contacts.changed": "контакты", "hub.settings": "настройки", "hub.transferred": "владение",
 		"member.*": "участники", "hub.*": "хаб", "member.joined": "вступления", "member.left": "выходы", "member.removed": "удаления", "member.role": "роли",
@@ -1019,6 +1040,7 @@ type navHub struct {
 
 type sidebar struct {
 	Hubs  []navHub
+	Dms   []navHub // личные переписки: Name — собеседник
 	Inbox int
 	Plan  string
 }
@@ -1033,8 +1055,14 @@ func (h *Handler) hubItems(ctx context.Context, slug, handle string, admin bool)
 func (h *Handler) sidebar(ctx context.Context, handle string) *sidebar {
 	sb := &sidebar{}
 	hubs, _ := h.svc.Store.ListHubs(ctx, handle)
+	peers := h.svc.Store.DirectPeers(ctx, handle)
 	for _, hb := range hubs {
 		c := counts(h.hubItems(ctx, hb.Slug, handle, false))
+		if p := peers[hb.Slug]; p != "" {
+			sb.Dms = append(sb.Dms, navHub{Slug: hb.Slug, Name: p, Open: c["actual"]})
+			sb.Inbox += c["actual"]
+			continue
+		}
 		sb.Hubs = append(sb.Hubs, navHub{Slug: hb.Slug, Name: hb.Name, Open: c["actual"]})
 		sb.Inbox += c["actual"]
 	}

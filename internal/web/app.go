@@ -94,7 +94,7 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	if len(hubs) > 0 {
 		d["DefaultHub"] = hubs[0].Slug
 		for _, hb := range hubs {
-			if hb.Slug != hub.PersonalHub(t.Handle) {
+			if hb.Slug != hub.PersonalHub(t.Handle) && hb.Kind != store.KindDirect {
 				d["DefaultHub"] = hb.Slug
 				break
 			}
@@ -223,6 +223,9 @@ func (h *Handler) hubs(w http.ResponseWriter, r *http.Request) {
 	}
 	var cards []hubCard
 	for _, hb := range hubs {
+		if hb.Kind == store.KindDirect { // личные переписки — в боковой панели
+			continue
+		}
 		c := counts(h.hubItems(ctx, hb.Slug, t.Handle, false))
 		n, _ := h.svc.Store.CountMembers(ctx, hb.Slug)
 		role := "member"
@@ -263,8 +266,8 @@ func (h *Handler) hubView(w http.ResponseWriter, r *http.Request, tab string) *h
 	members, _ := h.svc.Store.CountMembers(ctx, slug)
 	projects, _ := h.svc.Store.ListProjects(ctx, slug)
 	plan, owner, _ := h.svc.HubPlan(ctx, slug)
-	d := map[string]any{"Title": slug, "Nav": "hub", "HubSlug": slug, "Tab": tab, "H": sess.Hub, "Role": sess.ID.Role, "Admin": sess.ID.Admin(), "Owner": owner, "Plan": plan,
-		"MembersN": members, "ProjectsN": len(projects), "OpenN": open, "Q": r.URL.Query().Get("q")}
+	d := map[string]any{"Title": hub.HubLabel(slug), "Nav": "hub", "HubSlug": slug, "Tab": tab, "H": sess.Hub, "Role": sess.ID.Role, "Admin": sess.ID.Admin(), "Owner": owner, "Plan": plan,
+		"MembersN": members, "ProjectsN": len(projects), "OpenN": open, "Q": r.URL.Query().Get("q"), "Peer": h.svc.Store.DirectPeers(ctx, sess.ID.Handle)[slug]}
 	return &hubView{sess: sess, items: items, slots: slots, data: d}
 }
 
@@ -325,9 +328,9 @@ func eventGroup(typ string) string {
 	switch typ {
 	case "message.created":
 		return "letters"
-	case "task.claimed", "task.done", "task.released", "task.moved", "task.approved", "task.overdue":
+	case "task.claimed", "task.done", "task.released", "task.moved", "task.approved", "task.overdue", "task.escalated":
 		return "tasks"
-	case "thread.limit", "thread.frozen", "thread.unfrozen", "budget.exhausted", "hub.settings":
+	case "letter.erased", "thread.limit", "thread.frozen", "thread.unfrozen", "budget.exhausted", "hub.settings":
 		return "guard"
 	case "attachment.added":
 		return "files"
@@ -387,6 +390,14 @@ func (h *Handler) hubActivity(w http.ResponseWriter, r *http.Request) {
 			row.Text, row.Href, row.Actor, row.Detail, row.Label, row.Pill = title, letter, p["was"], "отпустил задачу в очередь", "отпущено", "warn"
 		case "task.moved":
 			row.Text, row.Href, row.Detail, row.Label = title, letter, "перенос "+p["from_path"]+" → "+p["path"], "перенос"
+		case "letter.erased":
+			row.Text, row.Href, row.Actor, row.Detail, row.Label, row.Pill = "письмо", "/h/"+slug+"/m/"+p["file"], p["by"], "удалил письмо: "+p["reason"], "удалено", "red"
+		case "task.escalated":
+			row.Text, row.Href, row.Label, row.Pill = title, letter, "без ответа", "warn"
+			row.Detail = p["days"] + " дн. без ответа (" + p["was"] + ")"
+			if p["to"] != "" {
+				row.Detail += " → " + p["to"]
+			}
 		case "project.added":
 			row.Text, row.Href, row.Detail, row.Label, row.Pill, row.Icon = "@"+p["project"], "/h/"+slug+"/projects#p-"+p["project"], "проект заведён", "проект", "acc", "▣"
 		case "slot.added":
@@ -491,6 +502,7 @@ func (h *Handler) hubPeople(w http.ResponseWriter, r *http.Request) {
 	v.data["People"] = h.presence(r, v.sess.Hub.Slug)
 	v.data["Invite"] = r.URL.Query().Get("invite")
 	v.data["HubApproval"], _ = h.svc.Store.HubApproval(r.Context(), v.sess.Hub.Slug)
+	v.data["EscalateDays"] = h.svc.Store.HubEscalateDays(r.Context(), v.sess.Hub.Slug)
 	v.data["MyApproval"], _ = h.svc.Store.MemberApproval(r.Context(), v.sess.Hub.Slug, v.sess.ID.Handle)
 	if v.sess.ID.Admin() {
 		v.data["Invites"], _ = h.svc.Store.ListInvites(r.Context(), v.sess.Hub.Slug)
@@ -696,6 +708,7 @@ func (h *Handler) hubSettingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.data["SizeMB"] = strconv.FormatFloat(float64(h.svc.RepoSize(v.sess.Hub.Slug))/1048576, 'f', 1, 64)
 	v.data["HubApproval"], _ = h.svc.Store.HubApproval(r.Context(), v.sess.Hub.Slug)
+	v.data["EscalateDays"] = h.svc.Store.HubEscalateDays(r.Context(), v.sess.Hub.Slug)
 	v.data["Hooks"], _ = h.svc.Store.ListHooks(r.Context(), v.sess.Hub.Slug)
 	v.data["Outhooks"], _ = h.svc.Store.ListOuthooks(r.Context(), v.sess.Hub.Slug)
 	v.data["Members"], _ = h.svc.Store.ListMembers(r.Context(), v.sess.Hub.Slug)
@@ -984,7 +997,7 @@ func (h *Handler) addrs(ctx context.Context, slug string) []string {
 // composeData — поля формы письма; re — файл, на который отвечаем.
 func (h *Handler) composeData(ctx context.Context, sess *hubSession, to, re string) map[string]any {
 	slug := sess.Hub.Slug
-	d := map[string]any{"HubSlug": slug, "Addrs": h.addrs(ctx, slug), "To": to, "Re": "", "ReTitle": "", "Kind": "task", "FormTitle": ""}
+	d := map[string]any{"HubSlug": slug, "Peer": h.svc.Store.DirectPeers(ctx, sess.ID.Handle)[slug], "Addrs": h.addrs(ctx, slug), "To": to, "Re": "", "ReTitle": "", "Kind": "task", "FormTitle": ""}
 	d["MySlots"], _ = h.svc.Store.ListSlots(ctx, slug, sess.ID.Handle)
 	if re != "" {
 		if m, _ := h.svc.Store.GetMessage(ctx, slug, re); m != nil {
@@ -1331,6 +1344,17 @@ func (h *Handler) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.finish(w, r, "/h/"+dstSlug+"/m/"+res.File, "переслано: "+dstSlug+":"+res.Path, nil)
+	case "erase":
+		if !hub.CanErase(sess.ID) {
+			h.finish(w, r, back, "", errors.New("удалить письмо может только владелец или админ хаба"))
+			return
+		}
+		res, err := h.svc.EraseLetter(r.Context(), slug, file, sess.ID.Handle, r.FormValue("reason"))
+		if err != nil {
+			h.finish(w, r, back, "", err)
+			return
+		}
+		h.finish(w, r, back, erasedText(res), nil)
 	default:
 		h.fail(w, r, http.StatusNotFound, "нет такого действия: "+act)
 	}
@@ -1406,4 +1430,31 @@ func (h *Handler) leaveHub(w http.ResponseWriter, r *http.Request) {
 	_ = h.svc.Store.UnmuteHub(r.Context(), sess.ID.Handle, slug)
 	h.svc.Audit(r.Context(), slug, "member.left", map[string]string{"who": sess.ID.Handle})
 	h.finish(w, r, "/hubs", "ты вышел из хаба "+slug+": письма остались в его истории, вернуться можно по новому приглашению", nil)
+}
+
+// erasedText — итог удаления письма словами.
+func erasedText(res *hub.Erased) string {
+	msg := "письмо удалено"
+	if res.Attachments > 0 {
+		msg += fmt.Sprintf(", вложений убрано — %d", res.Attachments)
+	}
+	if res.Closed {
+		msg += ", задача закрыта"
+	}
+	return msg + "; git-клоны этого хаба нужно взять заново"
+}
+
+// openDirect открывает личную переписку с человеком (первый раз — заводит) сразу на письме ему.
+func (h *Handler) openDirect(w http.ResponseWriter, r *http.Request) {
+	t := h.require(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	to := strings.TrimSpace(r.FormValue("to"))
+	slug, err := h.svc.DirectHub(r.Context(), t.Handle, to)
+	if err != nil {
+		h.redirectErr(w, r, "/inbox", err.Error())
+		return
+	}
+	http.Redirect(w, r, "/h/"+slug+"/compose?to="+urlq(to), http.StatusSeeOther)
 }

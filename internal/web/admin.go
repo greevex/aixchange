@@ -114,11 +114,19 @@ func (h *Handler) hubSettings(w http.ResponseWriter, r *http.Request) {
 		h.internal(w, r, err)
 		return
 	}
+	esc, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("escalate_days")))
+	if esc < 0 || esc > 365 {
+		esc = 0
+	}
+	if err := h.svc.Store.SetHubEscalateDays(r.Context(), sess.Hub.Slug, esc); err != nil {
+		h.internal(w, r, err)
+		return
+	}
 	approval := "выкл"
 	if r.FormValue("approval") == "1" {
 		approval = "вкл"
 	}
-	h.svc.Audit(r.Context(), sess.Hub.Slug, "hub.settings", map[string]string{"by": sess.ID.Handle, "secrets_policy": pol, "thread_limit": strconv.Itoa(tl), "daily_budget": strconv.Itoa(budget), "approval": approval})
+	h.svc.Audit(r.Context(), sess.Hub.Slug, "hub.settings", map[string]string{"by": sess.ID.Handle, "secrets_policy": pol, "thread_limit": strconv.Itoa(tl), "daily_budget": strconv.Itoa(budget), "approval": approval, "escalate_days": strconv.Itoa(esc)})
 	h.finish(w, r, "/h/"+sess.Hub.Slug+"/settings", "настройки сохранены", nil)
 }
 
@@ -242,7 +250,7 @@ func (h *Handler) admin(w http.ResponseWriter, r *http.Request) {
 		linkRows = append(linkRows, row)
 	}
 	d := map[string]any{
-		"Title": "админка", "Nav": "admin", "Tab": "service", "Accounts": accounts, "Hubs": hubRows, "Plans": plans, "Invites": invites, "Links": linkRows,
+		"Title": "админка", "Nav": "admin", "Tab": "service", "Accounts": accounts, "Hubs": hubRows, "Plans": plans, "Invites": invites, "Links": linkRows, "Directs": h.svc.Store.CountDirectHubs(r.Context()),
 	}
 	if h.Mail != nil {
 		st := h.Mail.Status()

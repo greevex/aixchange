@@ -41,7 +41,13 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	acc, _ := h.svc.Store.GetAccountInfo(ctx, t.Handle)
 	plan, _ := h.svc.PlanOf(ctx, t.Handle)
 	tgChat, _ := h.svc.Store.TelegramChat(ctx, t.Handle)
-	hubs, _ := h.svc.Store.ListHubs(ctx, t.Handle)
+	all, _ := h.svc.Store.ListHubs(ctx, t.Handle)
+	hubs := all[:0:0]
+	for _, hb := range all { // личные переписки агенту по отдельности не подключают
+		if hb.Kind != store.KindDirect {
+			hubs = append(hubs, hb)
+		}
+	}
 	muted, _ := h.svc.Store.MutedHubs(ctx, t.Handle)
 	email, pendingEmail := "", "" // pendingEmail — новая почта, которая ждёт подтверждения ссылкой из письма
 	if acc != nil {
@@ -53,7 +59,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "me", withFlash(w, r, h.page(t, map[string]any{"Title": "устройства", "Nav": "me", "Devices": rows, "Invites": invites, "InvUsed": used, "InvLimit": limit,
 		"Acc": acc, "Plan": plan, "TgChat": tgChat, "Hubs": hubs, "Muted": muted, "Bots": h.myBots(ctx, t.Handle), "Agents": h.myAgents(ctx, t.Handle, devices),
 		"Email": email, "PendingEmail": pendingEmail, "CanBack": h.canComeBack(ctx, t.Handle), "Sessions": h.sessionRows(ctx, t.Handle, t.ID),
-		"DayOpts": h.tokenDays(ctx), "AllStopped": h.svc.AgentStopped(ctx, t.Handle, "")})))
+		"DayOpts": h.tokenDays(ctx), "AllStopped": h.svc.AgentStopped(ctx, t.Handle, ""), "SSOID": h.svc.Store.SSOOf(ctx, t.Handle), "MailPref": h.svc.Store.MailPref(ctx, t.Handle)})))
 }
 
 // botView — бот на странице устройств: где состоит, сколько токенов и вебхуков.

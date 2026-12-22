@@ -101,6 +101,13 @@ func (h *Handler) sendAny(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) doSend(w http.ResponseWriter, r *http.Request, t *store.Token, slug string, req hub.SendRequest) {
+	if slug == hub.DirectPrefix { // dm:bob
+		var err error
+		if slug, req.To, err = h.directHub(r.Context(), t, req.To); err != nil {
+			failErr(w, r, err)
+			return
+		}
+	}
 	sess, ok := h.hubSession(w, r, t, slug)
 	if !ok {
 		return
@@ -764,6 +771,14 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, t *store.Token
 		return
 	}
 	dst := sess
+	if rest, direct := strings.CutPrefix(to, hub.DirectPrefix+":"); direct {
+		slug, addr, err := h.directHub(ctx, t, rest)
+		if err != nil {
+			failErr(w, r, err)
+			return
+		}
+		to = slug + ":" + addr
+	}
 	if i := strings.Index(to, ":"); i > 0 {
 		if _, err := h.svc.Store.GetMember(ctx, to[:i], t.Handle); err == nil {
 			if dst, ok = h.hubSession(w, r, t, to[:i]); !ok {

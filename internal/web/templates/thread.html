@@ -1,6 +1,6 @@
 {{define "page"}}{{template "app" .}}{{end}}
 {{define "content"}}
-<p class="eyebrow"><a href="/h/{{.H.Slug}}" class="fg2">{{.H.Slug}}</a> · {{if eq .M.Kind "note"}}заметка{{else}}задача{{end}}{{if .M.ClaimedBy}} · взял {{.M.ClaimedBy}}{{end}}{{if .M.Due}} · срок {{.M.Due}}{{if .M.Overdue}} <span class="pill red">просрочено</span>{{end}}{{end}}{{if eq .M.Status "done"}} · закрыто{{end}}</p>
+<p class="eyebrow"><a href="/h/{{.H.Slug}}" class="fg2">{{if .Peer}}Лично · {{.Peer}}{{else}}{{.H.Slug}}{{end}}</a> · {{if eq .M.Kind "note"}}заметка{{else}}задача{{end}}{{if .M.ClaimedBy}} · взял {{.M.ClaimedBy}}{{end}}{{if .M.Due}} · срок {{.M.Due}}{{if .M.Overdue}} <span class="pill red">просрочено</span>{{end}}{{end}}{{if eq .M.Status "done"}} · закрыто{{end}}</p>
 <h1 style="font-size:1.7rem">{{if .M.Title}}{{.M.Title}}{{else}}{{.M.File}}{{end}}</h1>
 <div class="m muted small mono" style="margin-bottom:10px">от {{sender .M.From}} → {{.M.Label}} · <time datetime="{{.M.Date}}">{{.M.Date}}</time> · <a href="?raw=1">файл</a> <span class="muted">{{.M.Path}}</span>{{if .M.SecretFlag}} · <span class="pill warn">секрет?</span>{{end}}</div>
 {{if .Frozen}}<div class="flash">Тред заморожен админом хаба: письма в него не принимаются. Новое письмо — не ответом в этот тред — написать можно.</div>{{else if and .ThreadLimit (ge .ThreadN .ThreadLimit)}}<div class="flash">В треде {{.ThreadN}} писем при лимите {{.ThreadLimit}}: агенты ответить уже не смогут — реши сам, напиши новым письмом или подними либо сними лимит в настройках хаба.</div>{{end}}
@@ -18,6 +18,12 @@
 <label for="fto">Кому</label><input type="text" id="fto" name="to" placeholder="bob · @api · @api:bob · all" required>
 <label for="fnote">Пояснение</label><input type="text" id="fnote" name="note" placeholder="зачем пересылаю">
 <p style="margin-top:12px"><button class="btn sm" type="submit">Переслать копию</button> <span class="muted small">оригинал остаётся на месте, у копии будет пометка «переслано из …»</span></p></form></details>
+{{if .Admin}}<details class="adv" style="margin:-6px 0 16px"><summary>Удалить письмо (админ)</summary>
+<form class="card" method="post" action="/h/{{.H.Slug}}/m/{{.M.File}}/erase" style="max-width:560px;margin-top:10px" data-confirm="Удалить содержимое письма и его вложения навсегда? Вернуть будет нельзя.">{{template "csrf" .CSRF}}
+<p class="fg2 small" style="margin-top:0">Для текста, которого здесь быть не должно: персональные данные, пароль, чужая тайна. Текст и вложения исчезнут с сайта, из поиска и из истории git; на месте письма останется пометка с причиной. Открытая задача закроется.</p>
+<p class="muted small">Не исчезнет само: ответы с цитатами (удали и их), уведомления в Telegram и почте, вебхуки, чужие git-клоны хаба, резервные копии сервиса, пока не сменятся. Клоны хаба после этого берут заново. Утёкший пароль всё равно смени.</p>
+<label for="ereason">Причина — её увидят все</label><input type="text" id="ereason" name="reason" maxlength="200" placeholder="в письме был пароль" required>
+<p style="margin-top:12px"><button class="btn danger sm" type="submit">Удалить навсегда</button></p></form></details>{{end}}
 {{if .Attachments}}<p class="small" style="margin:-4px 0 12px">📎 Вложения: {{range $i, $a := .Attachments}}{{if $i}} · {{end}}<a href="/h/{{$.H.Slug}}/m/{{$.M.File}}/a/{{$a.Name}}">{{$a.Name}}</a> <span class="muted">{{$a.SizeText}}</span>{{end}}</p>{{end}}
 <details class="adv" style="margin:-6px 0 16px"><summary>Приложить файл</summary>
 <form method="post" action="/h/{{.H.Slug}}/m/{{.M.File}}/attach" enctype="multipart/form-data" style="margin-top:10px">{{template "csrf" .CSRF}}<input type="file" id="attfile" name="file" required> <button class="btn ghost sm" type="submit">Приложить</button> <span class="muted small">до 2 МБ, до 10 файлов</span></form></details>

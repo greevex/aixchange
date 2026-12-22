@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/greevex/aixchange/internal/api"
+	"github.com/greevex/aixchange/internal/digest"
 	"github.com/greevex/aixchange/internal/gitserver"
 	"github.com/greevex/aixchange/internal/hub"
 	"github.com/greevex/aixchange/internal/mail"
@@ -30,7 +31,7 @@ import (
 	"github.com/greevex/aixchange/internal/web"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 
 // buildRev — ревизия сборки (git-хеш), задаётся при сборке: -ldflags "-X main.buildRev=<хеш>".
 var buildRev = "dev"
@@ -56,6 +57,8 @@ func main() {
 		err = cmdInvite(os.Args[2:])
 	case "repack":
 		err = cmdRepack(os.Args[2:])
+	case "letter":
+		err = cmdLetter(os.Args[2:])
 	case "backup":
 		err = cmdBackup(os.Args[2:])
 	case "version":
@@ -87,6 +90,7 @@ func usage() {
   hub list | hub show <slug> | hub messages <slug> | hub events <slug> [--since N]
   hub set-owner <slug> <handle>                              назначить владельца (прежний ушёл или хаб остался без владельца)
   hub delete <slug> --yes                                    удалить хаб целиком (необратимо; при остановленном serve)
+  letter erase <hub> <файл> --reason "…"                    удалить содержимое письма навсегда: дерево, история git, поиск (при остановленном serve)
   invite create <hub> [--handle L] [--role R] [--uses N] [--days D] [--public-url URL]
   invite list | invite revoke <code>                         живые приглашения / отозвать
   reindex <slug>                                             пересобрать индекс из репозитория (при остановленном serve)
@@ -196,7 +200,31 @@ func cmdServe(args []string) error {
 	} else if m != nil {
 		wh.Mail = m
 		mtr.Mail = m
+		dg := &digest.Digest{Svc: svc, Mail: m, URL: strings.TrimRight(*publicURL, "/"), Off: wh.MailOffURL}
+		go func() { // уведомления почтой: каждому — по его настройке
+			for {
+				time.Sleep(5 * time.Minute)
+				safely("digest", func() {
+					if n := dg.Tick(context.Background(), time.Now()); n > 0 {
+						log.Printf("уведомления почтой: отправлено %d", n)
+					}
+				})
+			}
+		}()
 		log.Printf("почта: %s", m.Describe())
+	}
+	split := func(v string) []string {
+		return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	sso, err := web.NewSSO(web.SSOConfig{Issuer: os.Getenv("AIXCHANGE_OIDC_ISSUER"), ClientID: os.Getenv("AIXCHANGE_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("AIXCHANGE_OIDC_CLIENT_SECRET"),
+		Name: os.Getenv("AIXCHANGE_OIDC_NAME"), Scopes: split(os.Getenv("AIXCHANGE_OIDC_SCOPES")), GroupsClaim: os.Getenv("AIXCHANGE_OIDC_GROUPS_CLAIM"), Domains: split(os.Getenv("AIXCHANGE_OIDC_DOMAINS"))}, *publicURL)
+	if err != nil {
+		return err
+	}
+	if sso != nil {
+		redact.Register(os.Getenv("AIXCHANGE_OIDC_CLIENT_SECRET"))
+		wh.SSO = sso
+		log.Printf("вход через SSO: %s", sso.Describe())
 	}
 	// исходящие вебхуки: адреса внутри сети сервера разрешаются только явно (тесты, self-host за файрволом)
 	disp := outhook.New(svc, *publicURL, notifier, os.Getenv("AIXCHANGE_OUTHOOK_ALLOW_LOCAL") == "1")
@@ -251,6 +279,11 @@ func cmdServe(args []string) error {
 			safely("overdue", func() {
 				if n := svc.OverdueTick(context.Background(), time.Now()); n > 0 {
 					log.Printf("overdue: %d задач", n)
+				}
+			})
+			safely("unanswered", func() {
+				if n := svc.UnansweredTick(context.Background(), time.Now()); n > 0 {
+					log.Printf("unanswered: %d задач без ответа", n)
 				}
 			})
 			time.Sleep(time.Hour)
@@ -378,7 +411,7 @@ func safely(name string, fn func()) {
 // подтверждение почты, приглашение, код подключения) в журнал не попадают: кто читает журнал, не должен
 // получить ключ от чужого аккаунта.
 func logPath(p string) string {
-	for _, pre := range []string{"/login/k/", "/login/tg/", "/me/email/", "/pair/", "/j/", "/mcp/k/"} {
+	for _, pre := range []string{"/login/k/", "/login/tg/", "/me/email/", "/pair/", "/j/", "/mcp/k/", "/mail/off/"} {
 		rest, ok := strings.CutPrefix(p, pre)
 		if !ok || rest == "" {
 			continue
@@ -620,6 +653,33 @@ func cmdAccountLoginLink(handle string, args []string) error {
 	}
 	fmt.Printf("%s/login/k/%s\n", linkBase(*publicURL, *data), code)
 	fmt.Fprintf(os.Stderr, "одноразовая ссылка входа для %s: действует %d ч, показана один раз — перешли её человеку лично\n", handle, *hours)
+	return nil
+}
+
+// cmdLetter — удаление письма с сервера (то же, что «Удалить письмо» на сайте).
+func cmdLetter(args []string) error {
+	if len(args) < 3 || args[0] != "erase" {
+		return fmt.Errorf(`letter erase <hub> <файл> --reason "…"`)
+	}
+	fs := flag.NewFlagSet("letter erase", flag.ExitOnError)
+	data := dataFlag(fs)
+	reason := fs.String("reason", "", "причина: останется вместо письма")
+	_ = fs.Parse(args[3:])
+	lock, err := lockCLI(*data, "letter-erase", "останови его (sudo systemctl stop aixchange) или удали письмо на сайте: /admin, «Удалить письмо в любом хабе»")
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	svc, closeFn, err := openService(*data, "")
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	res, err := svc.EraseLetter(context.Background(), args[1], filepath.Base(args[2]), "cli", *reason)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("письмо удалено: %s:%s (вложений %d, переписано коммитов %d); git-клоны хаба нужно взять заново\n", args[1], res.Path, res.Attachments, res.Commits)
 	return nil
 }
 

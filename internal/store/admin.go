@@ -361,7 +361,7 @@ func (s *Store) ListHubStats(ctx context.Context) ([]HubStats, error) {
 		COALESCE((SELECT handle FROM memberships m WHERE m.hub = h.slug AND m.role = 'owner' AND m.left_at IS NULL ORDER BY joined_at LIMIT 1), ''),
 		(SELECT COUNT(*) FROM memberships m WHERE m.hub = h.slug AND m.left_at IS NULL),
 		(SELECT COUNT(*) FROM messages ms WHERE ms.hub = h.slug)
-		FROM hubs h ORDER BY h.slug`)
+		FROM hubs h WHERE h.kind <> 'dm' ORDER BY h.slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +417,7 @@ func (s *Store) DeleteAccount(ctx context.Context, handle string) error {
 		`DELETE FROM cursors_seen WHERE handle = ?`, `DELETE FROM mutes WHERE handle = ?`, `DELETE FROM pairing_codes WHERE handle = ?`,
 		`DELETE FROM invites WHERE created_by = ?`, `DELETE FROM telegram_chats WHERE handle = ?`, `DELETE FROM telegram_mutes WHERE handle = ?`, `DELETE FROM approvals WHERE handle = ?`,
 		`DELETE FROM idem WHERE handle = ?`, `DELETE FROM webhooks WHERE bot = ?`, `DELETE FROM login_links WHERE handle = ?`, `DELETE FROM telegram_codes WHERE handle = ?`,
-		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`, `DELETE FROM agent_ctl WHERE handle = ?`,
+		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`, `DELETE FROM agent_ctl WHERE handle = ?`, `DELETE FROM group_members WHERE handle = ?`, `DELETE FROM sso_identities WHERE handle = ?`, `DELETE FROM mail_cursors WHERE handle = ?`,
 		`DELETE FROM accounts WHERE handle = ?`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q, handle); err != nil {

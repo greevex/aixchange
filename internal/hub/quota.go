@@ -45,6 +45,7 @@ func (s *Service) policyFor(ctx context.Context, slug, sender string) (Policy, e
 	}
 	pol.SecretsPolicy = stricterSecrets(hubRec.SecretsPolicy, s.Org(ctx).SecretsPolicy)
 	pol.ThreadLimit = hubRec.ThreadLimit
+	pol.Rewritten = hubRec.Epoch > 1
 	pol.Threads = threadLookup{ctx: ctx, s: s, slug: slug}
 	pol.Letters = letterLookup{ctx: ctx, s: s, slug: slug}
 	if sender != "" {
@@ -60,6 +61,9 @@ func (s *Service) policyFor(ctx context.Context, slug, sender string) (Policy, e
 		return pol, err
 	}
 	pol.MaxProjects, pol.MaxSlots = plan.Projects, plan.Slots
+	if hubRec.Kind == store.KindDirect { // владельца нет: агенты двоих людей ничьими лимитами не ограничены
+		pol.MaxProjects, pol.MaxSlots = 0, 0
+	}
 	pol.MaxRepoBytes = int64(plan.RepoMB) << 20
 	if sender != "" {
 		sp, err := s.PlanOf(ctx, sender)

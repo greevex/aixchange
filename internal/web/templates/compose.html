@@ -1,6 +1,6 @@
 {{define "page"}}{{template "app" .}}{{end}}
 {{define "content"}}
-<div class="page-h"><div><p class="eyebrow">{{.HubSlug}}</p><h1>{{if .Re}}Ответ{{else}}Новое письмо{{end}}</h1>{{if .ReTitle}}<div class="sub">на «{{.ReTitle}}»</div>{{end}}</div></div>
+<div class="page-h"><div><p class="eyebrow">{{if .Peer}}Лично · {{.Peer}}{{else}}{{.HubSlug}}{{end}}</p><h1>{{if .Re}}Ответ{{else}}Новое письмо{{end}}</h1>{{if .ReTitle}}<div class="sub">на «{{.ReTitle}}»</div>{{end}}</div></div>
 <div style="max-width:640px">{{template "compose_form" .}}</div>
 {{end}}
-{{define "form"}}<h2><button class="x" type="button" data-close aria-label="закрыть">×</button>{{if .Re}}Ответ{{if .ReTitle}} на «{{.ReTitle}}»{{end}}{{else}}Новое письмо · {{.HubSlug}}{{end}}</h2>{{template "compose_form" .}}{{end}}
+{{define "form"}}<h2><button class="x" type="button" data-close aria-label="закрыть">×</button>{{if .Re}}Ответ{{if .ReTitle}} на «{{.ReTitle}}»{{end}}{{else}}Новое письмо · {{if .Peer}}лично {{.Peer}}{{else}}{{.HubSlug}}{{end}}{{end}}</h2>{{template "compose_form" .}}{{end}}

@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE TABLE IF NOT EXISTS agent_ctl (
   handle TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', stopped_at TEXT NOT NULL DEFAULT '', stopped_by TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '', budget INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (handle, project));
+CREATE TABLE IF NOT EXISTS direct_hubs (a TEXT NOT NULL, b TEXT NOT NULL, hub TEXT NOT NULL UNIQUE, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS escalations (
+  hub TEXT NOT NULL, file TEXT NOT NULL, to_handle TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, PRIMARY KEY (hub, file));
 CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
 CREATE INDEX IF NOT EXISTS audit_actor ON audit (actor, id);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'журнал действий не правится'); END;
@@ -32,12 +35,22 @@ func (s *Store) migrateOrg() error {
 		`ALTER TABLE tokens ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''`, // '' — бессрочный
 		`ALTER TABLE tokens ADD COLUMN scope TEXT NOT NULL DEFAULT ''`,      // 'mcp' — ссылка MCP: сайт не открывает
 		`ALTER TABLE pairing_codes ADD COLUMN days INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE accounts ADD COLUMN sso_until TEXT NOT NULL DEFAULT ''`, // '' — без срока; иначе доступ до этого времени
+		`ALTER TABLE accounts ADD COLUMN email_ok TEXT NOT NULL DEFAULT ''`,  // адрес, который человек подтвердил
+		`ALTER TABLE accounts ADD COLUMN mail_mode TEXT NOT NULL DEFAULT ''`, // уведомления почтой: '' | soon | daily
+		`ALTER TABLE accounts ADD COLUMN mail_last TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN mail_fails INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE memberships ADD COLUMN via TEXT NOT NULL DEFAULT ''`,      // 'group' — участник через группу
+		`ALTER TABLE hubs ADD COLUMN kind TEXT NOT NULL DEFAULT ''`,            // KindDirect — личная переписка
+		`ALTER TABLE hubs ADD COLUMN escalate_days INTEGER NOT NULL DEFAULT 0`, // 0 — задачи без ответа никуда не уходят
 	} {
 		if _, err := s.db.Exec(ddl); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
 		}
 	}
-	return nil
+	// удалённый текст письма не остаётся и в служебных таблицах поиска
+	_, err := s.db.Exec(`INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', 1)`)
+	return err
 }
 
 // ScopeMCP — токен из ссылки MCP: работает в API и MCP, но не открывает сайт и не выписывает ссылок входа.

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"strings"
+
+	"github.com/greevex/aixchange/internal/store"
 )
 
 // Offboarded — итог ухода человека.
@@ -59,6 +61,13 @@ func (s *Service) Offboard(ctx context.Context, handle, to, by string) (*Offboar
 			return out, err
 		}
 	}
+	groups, _ := s.Store.GroupsOf(ctx, handle)
+	for _, g := range groups {
+		if err := s.Store.RemoveGroupMember(ctx, g, handle, ""); err != nil {
+			return out, err
+		}
+	}
+	s.SyncGroups(ctx, handle) // последним: задачи хабов группы уже переданы
 	s.Record(ctx, "account.offboard", handle, "", fmt.Sprintf("преемник %s; токенов %d, хабов %d, ботов %d, задач %d", orDash(to), out.Tokens, len(out.Hubs), len(out.Bots), out.Tasks))
 	return out, nil
 }
@@ -78,7 +87,7 @@ func (s *Service) passTasks(ctx context.Context, from, to string, out *Offboarde
 		return err
 	}
 	for _, h := range hubs {
-		if h.Slug == PersonalHub(from) {
+		if h.Slug == PersonalHub(from) || h.Kind == store.KindDirect { // личное преемнику не достаётся
 			continue
 		}
 		n, err := s.passHubTasks(ctx, h.Slug, from, to)
@@ -95,8 +104,6 @@ func (s *Service) passTasks(ctx context.Context, from, to string, out *Offboarde
 }
 
 func (s *Service) passHubTasks(ctx context.Context, slug, from, to string) (int, error) {
-	unlock := s.Lock(slug)
-	defer unlock()
 	dirs := []string{"people/" + from}
 	slots, _ := s.Store.ListSlots(ctx, slug, from)
 	for _, sl := range slots {
@@ -118,6 +125,14 @@ func (s *Service) passHubTasks(ctx context.Context, slug, from, to string) (int,
 	if _, err := s.Store.GetMember(ctx, slug, to); err != nil {
 		return -1, nil
 	}
+	return s.moveTasks(ctx, slug, paths, to, fmt.Sprintf("[aixchange] задачи %s передаёт %s", from, to))
+}
+
+// moveTasks переносит задачи paths в личный ящик человека to одним системным коммитом (правила приёма — для
+// людей и агентов — здесь не действуют). Задачи, которых на месте уже нет, пропускаются.
+func (s *Service) moveTasks(ctx context.Context, slug string, paths []string, to, message string) (int, error) {
+	unlock := s.Lock(slug)
+	defer unlock()
 	repo, err := s.Open(slug)
 	if err != nil {
 		return 0, err
@@ -142,15 +157,23 @@ func (s *Service) passHubTasks(ctx context.Context, slug, from, to string) (int,
 		if !ok {
 			continue
 		}
+		base := strings.TrimSuffix(p[strings.LastIndexByte(p, '/')+1:], ".md")
+		dir := p[:strings.LastIndexByte(p, '/')+1]
+		if dir == "people/"+to+"/" {
+			continue
+		}
 		changes[p] = nil
-		changes["people/"+to+"/"+p[strings.LastIndexByte(p, '/')+1:]] = []byte(content)
+		changes["people/"+to+"/"+base+".md"] = []byte(content)
 	}
-	h, err := Commit(repo, tip, changes, sig(), sig(), fmt.Sprintf("[aixchange] задачи %s передаёт %s", from, to))
+	if len(changes) == 0 {
+		return 0, nil
+	}
+	h, err := Commit(repo, tip, changes, sig(), sig(), message)
 	if err != nil {
 		return 0, err
 	}
 	if err := s.IndexTo(context.WithoutCancel(ctx), repo, slug, h); err != nil {
-		log.Printf("hub %s: задачи %s переданы, индекс отстал: %v", slug, from, err)
+		log.Printf("hub %s: задачи перенесены, индекс отстал: %v", slug, err)
 	}
 	s.Notify(slug)
 	return len(changes) / 2, nil

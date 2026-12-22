@@ -78,6 +78,9 @@ func (s *Service) CreateHub(ctx context.Context, slug, name, history, owner stri
 		// режима «с удалением писем» (purgeable) нет: удалять письма сервис не умеет — не обещаем
 		return fmt.Errorf("history: только immutable — письма в хабе не удаляются")
 	}
+	if slug == DirectPrefix || strings.HasPrefix(slug, DirectPrefix+"-") {
+		return fmt.Errorf("имена «dm» и «dm-…» — для личных переписок: выбери другое")
+	}
 	acc, err := s.Store.GetAccount(ctx, owner)
 	if err != nil {
 		return fmt.Errorf("аккаунта %s нет (aixchange account create %s)", owner, owner)
@@ -247,6 +250,9 @@ func (s *Service) AssignOwner(ctx context.Context, slug, to, by string) error {
 	if _, err := s.Store.GetHub(ctx, slug); err != nil {
 		return fmt.Errorf("хаба %s нет", slug)
 	}
+	if err := s.notDirect(ctx, slug, "владельца у неё нет"); err != nil {
+		return err
+	}
 	if err := s.livePerson(ctx, to); err != nil {
 		return err
 	}
@@ -361,8 +367,16 @@ func (s *Service) DeleteAccount(ctx context.Context, handle string) error {
 			return fmt.Errorf("личный хаб %s: %w", slug, err)
 		}
 	}
+	peers := s.Store.DirectPeers(ctx, handle)
 	if err := s.Store.DeleteAccount(ctx, handle); err != nil {
 		return err
+	}
+	for slug, peer := range peers { // второго тоже больше нет — читать переписку некому
+		if !s.Store.AccountExists(ctx, peer) {
+			if err := s.DeleteHub(ctx, slug); err != nil {
+				log.Printf("hub %s: переписка удалённых людей не стёрта: %v", slug, err)
+			}
+		}
 	}
 	s.Record(ctx, "account.delete", handle, "", "")
 	return nil
@@ -442,6 +456,9 @@ func (s *Service) AddMember(ctx context.Context, slug, handle, role string) erro
 func (s *Service) addMember(ctx context.Context, slug, handle, role string, quota bool) error {
 	if _, err := s.Store.GetHub(ctx, slug); err != nil {
 		return fmt.Errorf("хаба %s нет", slug)
+	}
+	if err := s.notDirect(ctx, slug, "третьего в неё не добавить"); err != nil {
+		return err
 	}
 	acc, err := s.Store.GetAccount(ctx, handle)
 	if err != nil {
@@ -541,6 +558,9 @@ func (s *Service) CreateBot(ctx context.Context, slug, handle, name, owner strin
 // RemoveMember убирает участника: членство помечается ушедшим, строка из contacts.md
 // удаляется системным коммитом (каталог и письма остаются в истории, как в xchg).
 func (s *Service) RemoveMember(ctx context.Context, slug, handle string) error {
+	if err := s.notDirect(ctx, slug, "выйти из неё нельзя"); err != nil {
+		return err
+	}
 	if err := s.Store.RemoveMember(ctx, slug, handle); err != nil {
 		return err
 	}
@@ -632,11 +652,11 @@ func (s *Service) Receive(ctx context.Context, slug string, in *Incoming, old, n
 			return nil, fmt.Errorf("индекс хаба %s отстал и не догоняется: %w", slug, err)
 		}
 	}
-	objs, err := CheckObjects(in.repo, old, new)
+	pol, err := s.policyFor(ctx, slug, id.Handle)
 	if err != nil {
 		return nil, err
 	}
-	pol, err := s.policyFor(ctx, slug, id.Handle)
+	objs, err := checkObjects(in.repo, old, new, pol.Rewritten)
 	if err != nil {
 		return nil, err
 	}

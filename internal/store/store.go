@@ -30,7 +30,7 @@ func Open(path string) (*Store, error) {
 	if journal == "" {
 		journal = "delete"
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(%s)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(normal)", path, journal)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(%s)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(normal)&_pragma=secure_delete(1)", path, journal)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS events (
 `
 
 func (s *Store) migrate() error {
-	for _, ddl := range []string{schema, schemaSession, schemaWeb, schemaAdmin, schemaVault, schemaTelegram, schemaHooks, schemaOuthooks, schemaIdem, schemaFrozen, schemaLoginLinks, schemaAgents, schemaInbox, schemaWebCutoff, schemaOrg} {
+	for _, ddl := range []string{schema, schemaSession, schemaWeb, schemaAdmin, schemaVault, schemaTelegram, schemaHooks, schemaOuthooks, schemaIdem, schemaFrozen, schemaLoginLinks, schemaAgents, schemaInbox, schemaWebCutoff, schemaOrg, schemaGroups, schemaSSO, schemaMailNotify} {
 		if _, err := s.db.Exec(ddl); err != nil {
 			return err
 		}
@@ -115,7 +115,7 @@ func (s *Store) DeleteHub(ctx context.Context, slug string) error {
 		`DELETE FROM secret_reads WHERE secret_id IN (SELECT id FROM secrets WHERE hub = ?)`, `DELETE FROM secrets WHERE hub = ?`,
 		`DELETE FROM webhooks WHERE hub = ?`, `DELETE FROM outhooks WHERE hub = ?`, `DELETE FROM approvals WHERE hub = ?`,
 		`DELETE FROM frozen_threads WHERE hub = ?`, `DELETE FROM idem WHERE hub = ?`, `DELETE FROM notify_cursors WHERE hub = ?`, `DELETE FROM overdue_sent WHERE hub = ?`, `DELETE FROM messages_fts WHERE hub = ?`, `DELETE FROM telegram_mutes WHERE hub = ?`,
-		`DELETE FROM telegram_msgs WHERE hub = ?`, `DELETE FROM attachments WHERE hub = ?`, `DELETE FROM cursors_slot WHERE hub = ?`, `DELETE FROM web_seen WHERE hub = ?`,
+		`DELETE FROM telegram_msgs WHERE hub = ?`, `DELETE FROM attachments WHERE hub = ?`, `DELETE FROM cursors_slot WHERE hub = ?`, `DELETE FROM web_seen WHERE hub = ?`, `DELETE FROM escalations WHERE hub = ?`, `DELETE FROM direct_hubs WHERE hub = ?`, `DELETE FROM group_hubs WHERE hub = ?`, `DELETE FROM mail_cursors WHERE hub = ?`,
 		`DELETE FROM slot_init WHERE hub = ?`,
 		`DELETE FROM hubs WHERE slug = ?`,
 	} {
@@ -215,8 +215,11 @@ func (s *Store) CreateTokenFor(ctx context.Context, handle, name, kind, hub, age
 // liveAccount — условие на аккаунт a: не отключён, а у бота — жив и не отключён его владелец. Иначе бот
 // отключённого или удалённого человека продолжал бы читать и писать в хабы. Ботов из CLI без владельца
 // (bot_owner = 'cli') ведёт администратор сервера.
-const liveAccount = `a.disabled_at IS NULL AND (a.bot_owner IN ('', 'cli') OR EXISTS
-	(SELECT 1 FROM accounts o WHERE o.handle = a.bot_owner AND o.disabled_at IS NULL))`
+//
+// Когда организация требует входить через SSO раз в N дней, просроченный аккаунт приостановлен (sso_until), пока
+// человек не войдёт снова: так уволенный у поставщика входа теряет доступ и здесь.
+var liveAccount = `a.disabled_at IS NULL AND NOT ` + ssoPaused("a") + ` AND (a.bot_owner IN ('', 'cli') OR EXISTS
+	(SELECT 1 FROM accounts o WHERE o.handle = a.bot_owner AND o.disabled_at IS NULL AND NOT ` + ssoPaused("o") + `))`
 
 // LookupToken находит живой токен по значению (аккаунт не отключён; у бота — и его владелец).
 func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
@@ -248,7 +251,8 @@ func (s *Store) TokenOwner(ctx context.Context, tok string) (string, bool) {
 type Hub struct {
 	Slug, Name, History, SecretsPolicy, IndexedCommit string
 	Contract, ThreadLimit, Epoch, Seq                 int
-	DailyBudget                                       int // писем в сутки от участника через токены агентов; 0 — без лимита
+	DailyBudget                                       int    // писем в сутки от участника через токены агентов; 0 — без лимита
+	Kind                                              string // KindDirect — личная переписка двух людей; "" — обычный хаб
 }
 
 // CreateHub создаёт запись хаба.
@@ -260,17 +264,17 @@ func (s *Store) CreateHub(ctx context.Context, slug, name, history string) error
 // GetHub возвращает хаб или sql.ErrNoRows.
 func (s *Store) GetHub(ctx context.Context, slug string) (*Hub, error) {
 	h := &Hub{}
-	err := s.db.QueryRowContext(ctx, `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget FROM hubs WHERE slug = ?`, slug).
-		Scan(&h.Slug, &h.Name, &h.History, &h.SecretsPolicy, &h.IndexedCommit, &h.Contract, &h.ThreadLimit, &h.Epoch, &h.Seq, &h.DailyBudget)
+	err := s.db.QueryRowContext(ctx, `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget, kind FROM hubs WHERE slug = ?`, slug).
+		Scan(&h.Slug, &h.Name, &h.History, &h.SecretsPolicy, &h.IndexedCommit, &h.Contract, &h.ThreadLimit, &h.Epoch, &h.Seq, &h.DailyBudget, &h.Kind)
 	return h, err
 }
 
 // ListHubs — все хабы; если handle не пуст — только те, где он участник.
 func (s *Store) ListHubs(ctx context.Context, handle string) ([]Hub, error) {
-	q := `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget FROM hubs ORDER BY slug`
+	q := `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget, kind FROM hubs ORDER BY slug`
 	args := []any{}
 	if handle != "" {
-		q = `SELECT h.slug, h.name, h.history, h.secrets_policy, h.indexed_commit, h.contract, h.thread_limit, h.epoch, h.seq, h.daily_budget
+		q = `SELECT h.slug, h.name, h.history, h.secrets_policy, h.indexed_commit, h.contract, h.thread_limit, h.epoch, h.seq, h.daily_budget, h.kind
 		     FROM hubs h JOIN memberships m ON m.hub = h.slug WHERE m.handle = ? AND m.left_at IS NULL ORDER BY h.slug`
 		args = append(args, handle)
 	}
@@ -282,7 +286,7 @@ func (s *Store) ListHubs(ctx context.Context, handle string) ([]Hub, error) {
 	var out []Hub
 	for rows.Next() {
 		var h Hub
-		if err := rows.Scan(&h.Slug, &h.Name, &h.History, &h.SecretsPolicy, &h.IndexedCommit, &h.Contract, &h.ThreadLimit, &h.Epoch, &h.Seq, &h.DailyBudget); err != nil {
+		if err := rows.Scan(&h.Slug, &h.Name, &h.History, &h.SecretsPolicy, &h.IndexedCommit, &h.Contract, &h.ThreadLimit, &h.Epoch, &h.Seq, &h.DailyBudget, &h.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -306,7 +310,7 @@ type Member struct {
 // AddMember добавляет участника (или меняет роль существующего).
 func (s *Store) AddMember(ctx context.Context, hub, handle, role string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO memberships (hub, handle, role, joined_at) VALUES (?,?,?,?)
-		ON CONFLICT(hub, handle) DO UPDATE SET role = excluded.role, left_at = NULL`, hub, handle, role, now())
+		ON CONFLICT(hub, handle) DO UPDATE SET role = excluded.role, left_at = NULL, via = ''`, hub, handle, role, now())
 	return err
 }
 

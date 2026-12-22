@@ -179,7 +179,11 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) (*store.Token, b
 			fail(w, r, http.StatusTooManyRequests, "слишком много неудачных попыток, подожди", "")
 			return nil, false
 		}
-		fail(w, r, http.StatusUnauthorized, "токен не найден или отозван", "")
+		if who := h.svc.Store.TokenPaused(r.Context(), tok); who != "" {
+			fail(w, r, http.StatusUnauthorized, "доступ приостановлен: "+who+" давно не подтверждал вход через SSO", "скажи человеку войти на сайт: "+strings.TrimRight(h.svc.ServiceURL, "/")+"/login")
+			return nil, false
+		}
+		fail(w, r, http.StatusUnauthorized, "токен не найден, отозван или истёк", "")
 		return nil, false
 	}
 	h.svc.Presence.Touch(t.ID)
@@ -587,6 +591,7 @@ func (h *Handler) hubView(ctx context.Context, sess *session) map[string]any {
 	return map[string]any{
 		"slug": hb.Slug, "name": hb.Name, "history": hb.History, "contract": hb.Contract, "seq": hb.Seq,
 		"approval": approval, "thread_limit": hb.ThreadLimit, "secrets_policy": hb.SecretsPolicy, "daily_budget": hb.DailyBudget,
+		"escalate_days":       h.svc.Store.HubEscalateDays(ctx, sess.Hub),
 		"require_signed_push": false, "plan": planName, "members": members, "projects": len(projects), "role": sess.ID.Role,
 	}
 }
@@ -595,6 +600,9 @@ func hubInfoText(v map[string]any) string {
 	appr := "выкл"
 	if b, _ := v["approval"].(bool); b {
 		appr = "вкл"
+	}
+	if n, _ := v["escalate_days"].(int); n > 0 {
+		appr += fmt.Sprintf(" · задачи без ответа %d дн. — владельцу проекта", n)
 	}
 	return fmt.Sprintf("%s · %s · история %v · контракт %v · seq %v · лимит треда %v · бюджет %v в сутки · одобрение чужих задач %s · участников %v · проектов %v · лимиты %v · ты %v",
 		v["slug"], v["name"], v["history"], v["contract"], v["seq"], v["thread_limit"], v["daily_budget"], appr, v["members"], v["projects"], v["plan"], v["role"])
@@ -638,6 +646,7 @@ func (h *Handler) hubPatch(w http.ResponseWriter, r *http.Request) {
 		ThreadLimit   *int    `json:"thread_limit"`
 		SecretsPolicy *string `json:"secrets_policy"`
 		DailyBudget   *int    `json:"daily_budget"`
+		EscalateDays  *int    `json:"escalate_days"`
 		History       *string `json:"history"`
 		Name          *string `json:"name"`
 	}
@@ -680,6 +689,17 @@ func (h *Handler) hubPatch(w http.ResponseWriter, r *http.Request) {
 		failErr(w, r, err)
 		return
 	}
+	esc := h.svc.Store.HubEscalateDays(r.Context(), sess.Hub)
+	if req.EscalateDays != nil {
+		if esc = *req.EscalateDays; esc < 0 || esc > 365 {
+			fail(w, r, 422, "escalate_days: от 0 (выключено) до 365", "")
+			return
+		}
+		if err := h.svc.Store.SetHubEscalateDays(r.Context(), sess.Hub, esc); err != nil {
+			failErr(w, r, err)
+			return
+		}
+	}
 	approval, _ := h.svc.Store.HubApproval(r.Context(), sess.Hub)
 	if req.Approval != nil {
 		approval = *req.Approval
@@ -692,7 +712,7 @@ func (h *Handler) hubPatch(w http.ResponseWriter, r *http.Request) {
 	if approval {
 		appr = "вкл"
 	}
-	h.svc.Audit(r.Context(), sess.Hub, "hub.settings", map[string]string{"by": sess.ID.Handle, "secrets_policy": pol, "thread_limit": strconv.Itoa(tl), "daily_budget": strconv.Itoa(budget), "approval": appr})
+	h.svc.Audit(r.Context(), sess.Hub, "hub.settings", map[string]string{"by": sess.ID.Handle, "secrets_policy": pol, "thread_limit": strconv.Itoa(tl), "daily_budget": strconv.Itoa(budget), "approval": appr, "escalate_days": strconv.Itoa(esc)})
 	v := h.hubView(r.Context(), sess)
 	if wantText(r) {
 		text(w, 200, "настройки сохранены: "+hubInfoText(v))

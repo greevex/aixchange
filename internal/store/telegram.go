@@ -13,7 +13,7 @@ import (
 // отправленных ботом сообщений письмам (для ответа реплаем), курсоры уведомлений по хабам,
 // состояние самого бота (telegram_state: offset getUpdates).
 //
-// Отключённый аккаунт (accounts.disabled_at) для бота не существует: его чат, код и дайджест
+// Отключённый или приостановленный аккаунт (liveAccount) для бота не существует: его чат, код и дайджест
 // не находятся, пока аккаунт не включат снова; сама привязка при этом сохраняется.
 const schemaTelegram = `
 CREATE TABLE IF NOT EXISTS telegram_chats (
@@ -51,7 +51,7 @@ func (s *Store) NewTelegramCode(ctx context.Context, handle, kind string, ttl ti
 func (s *Store) UseTelegramCode(ctx context.Context, code, kind string) (string, error) {
 	var handle string
 	err := s.db.QueryRowContext(ctx, `SELECT c.handle FROM telegram_codes c JOIN accounts a ON a.handle = c.handle
-		WHERE c.code = ? AND c.kind = ? AND c.expires_at > ? AND a.disabled_at IS NULL`, code, kind, now()).Scan(&handle)
+		WHERE c.code = ? AND c.kind = ? AND c.expires_at > ? AND `+liveAccount+``, code, kind, now()).Scan(&handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("код не найден или истёк")
 	}
@@ -97,7 +97,7 @@ func (s *Store) TelegramChat(ctx context.Context, handle string) (*TelegramChat,
 	c := &TelegramChat{}
 	var dg int
 	err := s.db.QueryRowContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest, t.digest_sent FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
-		WHERE t.handle = ? AND a.disabled_at IS NULL`, handle).Scan(&c.Handle, &c.ChatID, &c.Username, &c.LinkedAt, &dg, &c.DigestSent)
+		WHERE t.handle = ? AND `+liveAccount+``, handle).Scan(&c.Handle, &c.ChatID, &c.Username, &c.LinkedAt, &dg, &c.DigestSent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -118,7 +118,7 @@ func (s *Store) SetTelegramDigest(ctx context.Context, handle string, on bool) e
 // ListDigestChats — чаты, которые ждут дайджест (без отключённых аккаунтов).
 func (s *Store) ListDigestChats(ctx context.Context) ([]TelegramChat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest_sent FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
-		WHERE t.digest = 1 AND a.disabled_at IS NULL ORDER BY t.handle`)
+		WHERE t.digest = 1 AND `+liveAccount+` ORDER BY t.handle`)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (s *Store) MarkDigestSent(ctx context.Context, handle, day string) error {
 func (s *Store) TelegramHandle(ctx context.Context, chatID int64) (string, error) {
 	var h string
 	err := s.db.QueryRowContext(ctx, `SELECT t.handle FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
-		WHERE t.chat_id = ? AND a.disabled_at IS NULL`, chatID).Scan(&h)
+		WHERE t.chat_id = ? AND `+liveAccount+``, chatID).Scan(&h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -154,7 +154,7 @@ func (s *Store) TelegramHandle(ctx context.Context, chatID int64) (string, error
 // ListTelegramAdmins — привязанные чаты администраторов сервиса (без отключённых).
 func (s *Store) ListTelegramAdmins(ctx context.Context) ([]TelegramChat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
-		WHERE a.is_admin = 1 AND a.disabled_at IS NULL ORDER BY t.handle`)
+		WHERE a.is_admin = 1 AND `+liveAccount+` ORDER BY t.handle`)
 	if err != nil {
 		return nil, err
 	}

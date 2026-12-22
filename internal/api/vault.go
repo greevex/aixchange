@@ -58,6 +58,15 @@ func (h *Handler) vaultPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.TTL = d
+	if rest, ok := strings.CutPrefix(req.To, hub.DirectPrefix+":"); ok && slug == "" {
+		slug, req.To = hub.DirectPrefix, rest
+	}
+	if slug == hub.DirectPrefix {
+		if slug, req.To, err = h.directHub(r.Context(), t, req.To); err != nil {
+			failErr(w, r, err)
+			return
+		}
+	}
 	sess, ok := h.hubSession(w, r, t, slug)
 	if !ok {
 		return

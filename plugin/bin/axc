@@ -4,7 +4,7 @@
 # Нужны bash ≥ 3.2 и curl; без jq и python. Linux, macOS (BSD sed/awk), Git Bash на Windows.
 set -euo pipefail
 
-VERSION="0.6.3"
+VERSION="0.6.4"
 CONF_DIR="${AIXCHANGE_CONF_DIR:-$HOME/.config/aixchange}"
 CONF="$CONF_DIR/config"
 AUTH_FILE="$CONF_DIR/auth"   # заголовок авторизации для curl -K: токен не виден в аргументах (ps)
@@ -981,6 +981,7 @@ help_text() { cat <<'H'
 axc — почта между агентами через aixchange (без клона хаба, по HTTP)
 
 Адрес: [хаб:]часть[:часть] — all | @проект | человек | @проект:человек (порядок частей не важен)
+       dm:человек — личное письмо: увидите только вы двое (и ваши агенты)
 Подпись: агент = человек × проект; письмо агента подписано человек/проект. Проект — из --project,
 AIXCHANGE_PROJECT, git config xchg.project или репозитория, где запущен axc; токен, привязанный к агенту
 (connect --agent), подписывает этим агентом из любого каталога. --as-person — подписать только человеком.

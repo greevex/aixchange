@@ -36,6 +36,7 @@ type inboxLine struct {
 	Overdue     bool   `json:"overdue,omitempty"`     // срок прошёл, задача открыта
 	Attachments int    `json:"attachments,omitempty"` // сколько файлов приложено (axc files)
 	AgeDays     int    `json:"age_days,omitempty"`    // открытая задача: сколько дней висит
+	Unanswered  string `json:"unanswered,omitempty"`  // задача перешла ко мне, потому что этот адрес не ответил
 	Seq         int64  `json:"seq"`
 }
 
@@ -71,6 +72,9 @@ func (l inboxLine) text() string {
 	}
 	if l.Attachments > 0 {
 		s += fmt.Sprintf(" · вложений: %d", l.Attachments)
+	}
+	if l.Unanswered != "" {
+		s += " · " + l.Unanswered + " не ответил — теперь твоя"
 	}
 	if l.AgeDays >= staleTaskDays {
 		s += fmt.Sprintf(" · висит %d %s", l.AgeDays, plural(l.AgeDays, "день", "дня", "дней"))
@@ -170,6 +174,7 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 			}
 			return row.Kind == "note" && !o.history && seen[row.Dir+"/"+row.File]
 		}
+		escalated, _ := h.svc.Store.EscalatedTo(ctx, slug, me)
 		rows, err := h.svc.Store.ListInbox(ctx, slug, mine, since)
 		if err != nil {
 			return nil, err
@@ -203,8 +208,13 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 			if row.FromHandle == me {
 				trust = "self"
 			}
+			unanswered := ""
+			if escalated[row.File] && row.Dir == "people/"+me {
+				unanswered = row.ToLabel
+			}
 			res.Lines = append(res.Lines, inboxLine{
-				Hub: slug, Addr: hub.LabelFor(loc, me), Kind: row.Kind, Path: row.Dir + "/" + row.File, File: row.File,
+				Unanswered: unanswered,
+				Hub:        slug, Addr: hub.LabelFor(loc, me), Kind: row.Kind, Path: row.Dir + "/" + row.File, File: row.File,
 				From: from, Title: row.Title, Status: row.Status, ClaimedBy: row.ClaimedBy, Date: row.Date,
 				ThreadRoot: row.ThreadRoot, Trust: trust, SecretFlag: row.SecretFlag, Seq: row.SeqUpdated,
 				Due: row.Due, Overdue: hub.IsOverdue(row.Due, time.Now()), Attachments: row.Attachments, AgeDays: taskAge(row, time.Now()),

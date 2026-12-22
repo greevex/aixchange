@@ -356,7 +356,7 @@ run curl -s -b "$CJ" "$WEB/admin"; assert_contains "$OUT" "Аккаунты"; as
 run A account set alice --plan pro; assert_contains "$OUT" "лимиты pro"
 run curl -s -b "$CJ" -o /dev/null -w '%{http_code}' -d "csrf=$C" -d "title=Базовые" -d "hubs=10" -d "members=5" -d "projects=5" -d "slots=10" -d "messages_month=2000" -d "repo_mb=100" -d "invites=3" -d "waits=2" "$WEB/admin/plans/free"; assert_eq "$OUT" 303 "набор лимитов изменён"
 run curl -s -b "$CJ" -o /dev/null -w '%{http_code}' -d "csrf=$C" -d "slug=team" -d "name=Team" -d "history=immutable" "$WEB/hubs"; assert_eq "$OUT" 303 "с расширенными лимитами хаб создаётся"
-run curl -s -b "$CJ" "$WEB/h/team"; assert_contains "$OUT" "ты владелец"; assert_contains "$OUT" "письма не удаляются"; assert_contains "$OUT" "Настройки"
+run curl -s -b "$CJ" "$WEB/h/team"; assert_contains "$OUT" "ты владелец"; assert_not_contains "$OUT" "письма не удаляются"; assert_contains "$OUT" "Настройки"
 run curl -s -b "$CJ" -o /dev/null -w '%{http_code}' -d "csrf=$C" -d "secrets_policy=block" -d "thread_limit=20" "$WEB/h/team/settings"; assert_eq "$OUT" 303 "настройки хаба"
 run curl -s -b "$CJ" "$WEB/h/team/settings"; assert_contains "$OUT" 'value="20"'; assert_contains "$OUT" 'value="block" selected'; assert_contains "$OUT" "Удалить навсегда"
 run A hub add-member team bob; assert_eq "$RC" 0 "bob в team"
@@ -779,6 +779,38 @@ run curl -s -b "$CJ" -L -d "csrf=$C" -d "audit_days=30" "$WEB/admin/org"; assert
 run A token create alice --name forever --days 0; assert_eq "$RC" 0 "без потолка бессрочные разрешены"
 run curl -s -b "$CJ" "$WEB/admin/audit"; assert_contains "$OUT" "агент остановлен"; assert_contains "$OUT" "уход человека"; assert_contains "$OUT" "изменены правила"
 run curl -s -b "$CJ" "$WEB/admin/audit.csv?action=token."; assert_contains "$OUT" "token.create"; assert_not_contains "$OUT" "axd_"
+
+t "группы, личные письма, удаление письма администратором"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "name=backend" --data-urlencode "title=Разработка" "$WEB/admin/groups"; assert_contains "$OUT" "группа сохранена"
+A account create gina --name Gina >/dev/null; A hub create group-hub --owner alice --name "Хаб группы" --public-url "$WEB" >/dev/null
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "handle=gina" "$WEB/admin/groups/backend/add"; assert_contains "$OUT" "gina в группе backend"
+run curl -s -b "$CJ" -L -d "csrf=$C" -d "hub=group-hub" -d "role=member" "$WEB/admin/groups/backend/hub"; assert_contains "$OUT" "участий добавлено — 1"
+TGI=$(A token create gina --name gina-laptop --days 30 | tail -1)
+run ca "$TGI" "$API/hubs"; assert_contains "$OUT" "group-hub"
+A hub add-member group-hub bob >/dev/null   # третьим будет alice — владелец хаба и администратор сервиса
+run ca "$TGI" -X POST -H 'Content-Type: text/markdown' --data-binary '# Секретный разговор' "$API/messages?to=dm:bob&slug=private&kind=task&as_person=1"; assert_contains "$OUT" "dm-bob-gina"
+DMF=$(printf '%s' "$OUT" | grep -oE '[0-9]{8}-[0-9]{6}_gina_private[^ "/]*\.md' | head -1)
+run ca "$TB" "$API/inbox?scope=open"; assert_contains "$OUT" "Секретный разговор"
+run ca "$TB" "$API/messages/$DMF?hub=dm-bob-gina"; assert_contains "$OUT" "Секретный разговор"
+run curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TA" "$API/messages/$DMF?hub=dm-bob-gina"; assert_eq "$OUT" 403 "администратор личного письма не прочтёт"
+run ca "$TA" "$API/search?q=Секретный"; assert_not_contains "$OUT" "_gina_private"
+run curl -s -o /dev/null -w '%{http_code}' -b "$CJ" "$WEB/h/dm-bob-gina"; [ "$OUT" = 403 ] || [ "$OUT" = 404 ] && ok "и на сайте переписку не откроет ($OUT)" || fail "сайт открыл чужую переписку: $OUT"
+git clone -q "http://alice:$TA@${WEB#http://}/git/dm-bob-gina.git" "$SB/dm-clone" 2>/dev/null && fail "чужая переписка склонирована" || ok "и git clone ей закрыт"
+run ca "$TGI" -X POST -H 'Content-Type: text/markdown' --data-binary 'x' "$API/messages?to=dm:gina&slug=self&kind=note&as_person=1"; assert_contains "$OUT" "себе"
+run curl -s -b "$CJ" "$WEB/admin"; assert_not_contains "$OUT" "dm-bob-gina"; assert_contains "$OUT" "личных переписок"
+run curl -s -b "$CJ" "$WEB/admin/audit.csv"; assert_not_contains "$OUT" "dm-bob-gina"; ok "и в журнале не видно, между кем"
+run ca "$TA" -X POST -H 'Content-Type: text/markdown' --data-binary '# Паспорт 1234 567890' "$API/hubs/group-hub/messages?to=gina&slug=oops&kind=task&as_person=1"
+ERF=$(printf '%s' "$OUT" | grep -oE '[0-9]{8}-[0-9]{6}_alice_oops[^ "/]*\.md' | head -1)
+git clone -q "http://gina:$TGI@${WEB#http://}/git/group-hub.git" "$SB/old-clone" 2>/dev/null; assert_contains "$(cat "$SB/old-clone/people/gina/$ERF" 2>/dev/null)" "1234 567890"
+run curl -s -b "$CJ" -L -d "csrf=$C" --data-urlencode "reason=персональные данные" "$WEB/h/group-hub/m/$ERF/erase"; assert_contains "$OUT" "Письмо удалено"
+git clone -q "http://gina:$TGI@${WEB#http://}/git/group-hub.git" "$SB/new-clone" 2>/dev/null
+[ -d "$SB/new-clone/.git" ] && ! git -C "$SB/new-clone" log --all -p | grep -q '1234 567890' && ok "в истории нового клона текста нет" || fail "текст остался в истории"
+(cd "$SB/old-clone" && git -c user.name=g -c user.email=g@x commit -q --allow-empty -m x); run git -C "$SB/old-clone" push --force origin HEAD:main; assert_contains "$OUT" "история хаба переписана"
+(cd "$SB/old-clone" && git fetch -q && git -c user.name=g -c user.email=g@x merge -q -s ours --no-edit origin/main) >/dev/null 2>&1; run git -C "$SB/old-clone" push origin HEAD:main
+[ "$RC" != 0 ] && ok "слияние со старой историей не принято" || fail "старая история вернулась слиянием" "$OUT"
+run curl -s -b "$CJ" -L -d "csrf=$C" "$WEB/admin/groups/backend/delete"; assert_contains "$OUT" "участий снято — 1"
+run ca "$TGI" "$API/hubs"; assert_not_contains "$OUT" "group-hub"; ok "группы нет — хаб закрыт"
+run ca "$TA" -X PATCH -H 'Content-Type: application/json' -d '{"escalate_days":7}' "$API/hubs/group-hub"; assert_contains "$OUT" "задачи без ответа 7 дн. — владельцу проекта"
 
 t "reindex при остановленном сервере: письма на месте, события без коммита переживают пересборку"
 kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true

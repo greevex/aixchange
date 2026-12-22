@@ -603,7 +603,7 @@ func (b *Bot) notifyEvent(ctx context.Context, e store.Event) {
 	if err != nil || chat == nil {
 		return
 	}
-	text := fmt.Sprintf("%s · %s\n%s\n%s/h/%s/m/%s", e.Hub, what, titleOf(row), b.publicURL, e.Hub, e.File)
+	text := fmt.Sprintf("%s · %s\n%s\n%s/h/%s/m/%s", hub.HubLabel(e.Hub), what, titleOf(row), b.publicURL, e.Hub, e.File)
 	if err := b.sendAbout(ctx, chat.ChatID, text, e.Hub, e.File); err != nil {
 		log.Printf("telegram: %s: %v", row.FromHandle, redact.Err(err))
 	}
@@ -618,10 +618,10 @@ func (b *Bot) notifyAttachment(ctx context.Context, e store.Event) {
 		return
 	}
 	size, _ := strconv.ParseInt(p.Size, 10, 64)
-	text := fmt.Sprintf("%s · %s приложил файл %s (%s) к письму\n%s\n%s/h/%s/m/%s", e.Hub, who(p.By), clip(p.Name, maxTitle), hub.Attachment{Size: size}.SizeText(), titleOf(row), b.publicURL, e.Hub, e.File)
+	text := fmt.Sprintf("%s · %s приложил файл %s (%s) к письму\n%s\n%s/h/%s/m/%s", hub.HubLabel(e.Hub), who(p.By), clip(p.Name, maxTitle), hub.Attachment{Size: size}.SizeText(), titleOf(row), b.publicURL, e.Hub, e.File)
 	byHandle, _, _ := strings.Cut(p.By, "/")
 	seen := map[string]bool{byHandle: true}
-	for _, h := range append([]string{row.FromHandle}, b.recipients(ctx, *row)...) {
+	for _, h := range append([]string{row.FromHandle}, b.svc.Recipients(ctx, row)...) {
 		if seen[h] || !b.member(ctx, e.Hub, h) || b.svc.Store.HubMuted(ctx, h, e.Hub) {
 			continue
 		}
@@ -636,43 +636,6 @@ func (b *Bot) notifyAttachment(ctx context.Context, e store.Event) {
 	}
 }
 
-// recipients — кому адресовано письмо: человеку, агенту человека, слотам проекта или всем участникам.
-// Только живые участники хаба: слот и каталог человека переживают его уход, членство — нет.
-func (b *Bot) recipients(ctx context.Context, m store.MessageRow) []string {
-	loc, ok := hub.ParsePath(m.Dir + "/" + m.File)
-	if !ok {
-		return nil
-	}
-	var out []string
-	switch loc.Kind {
-	case hub.DirPerson, hub.DirAgent:
-		out = []string{loc.User}
-	case hub.DirProject:
-		slots, _ := b.svc.Store.ListSlots(ctx, m.Hub, "")
-		for _, s := range slots {
-			if s.Project == loc.Project {
-				out = append(out, s.Handle)
-			}
-		}
-	case hub.DirAll:
-		members, _ := b.svc.Store.ListMembers(ctx, m.Hub)
-		for _, mem := range members {
-			out = append(out, mem.Handle)
-		}
-	}
-	seen := map[string]bool{m.FromHandle: true}
-	var uniq []string
-	for _, h := range out {
-		if !seen[h] {
-			seen[h] = true
-			if b.member(ctx, m.Hub, h) {
-				uniq = append(uniq, h)
-			}
-		}
-	}
-	return uniq
-}
-
 func (b *Bot) notifyMessage(ctx context.Context, m store.MessageRow) {
 	if m.Status != "open" {
 		return
@@ -681,9 +644,9 @@ func (b *Bot) notifyMessage(ctx context.Context, m store.MessageRow) {
 	if isNote(m.Kind) {
 		kind = "заметка"
 	}
-	text := fmt.Sprintf("%s · %s от %s → %s\n%s\n%s/h/%s/m/%s", m.Hub, kind, sender(m.FromHandle, m.FromProject), m.ToLabel, titleOf(&m), b.publicURL, m.Hub, m.File)
+	text := fmt.Sprintf("%s · %s от %s → %s\n%s\n%s/h/%s/m/%s", hub.HubLabel(m.Hub), kind, sender(m.FromHandle, m.FromProject), m.ToLabel, titleOf(&m), b.publicURL, m.Hub, m.File)
 	loc, _ := hub.ParsePath(m.Dir + "/" + m.File)
-	for _, h := range b.recipients(ctx, m) {
+	for _, h := range b.svc.Recipients(ctx, &m) {
 		if b.svc.Store.HubMuted(ctx, h, m.Hub) {
 			continue
 		}
@@ -850,9 +813,19 @@ func (b *Bot) hubFor(ctx context.Context, handle, addr string) (slug, rest strin
 	if err != nil {
 		return "", "", err
 	}
+	if rest, ok := strings.CutPrefix(addr, hub.DirectPrefix+":"); ok { // личное письмо: dm:bob
+		return b.svc.DirectAddr(ctx, handle, rest)
+	}
+	all := hubs
+	hubs = hubs[:0:0]
+	for _, h := range all { // личная переписка сама не выбирается
+		if h.Kind != store.KindDirect {
+			hubs = append(hubs, h)
+		}
+	}
 	if i := strings.Index(addr, ":"); i > 0 {
 		pref := addr[:i]
-		for _, h := range hubs {
+		for _, h := range all {
 			if h.Slug == pref {
 				return pref, addr[i+1:], nil
 			}
@@ -924,7 +897,7 @@ func extractDue(text string) (string, string) {
 func (b *Bot) sendLetter(ctx context.Context, m *message, handle, rest string) {
 	addr, text, _ := strings.Cut(strings.TrimSpace(rest), " ")
 	if addr == "" || strings.TrimSpace(text) == "" {
-		b.reply(ctx, m.Chat.ID, "Так: /send <адрес> <текст> [--due tomorrow | до 2026-09-20]. Адрес — bob, @api, @api:bob, all; с хабом — work:@api:bob.", 0)
+		b.reply(ctx, m.Chat.ID, "Так: /send <адрес> <текст> [--due tomorrow | до 2026-09-20]. Адрес — bob, @api, @api:bob, all; с хабом — work:@api:bob; лично — dm:bob.", 0)
 		return
 	}
 	slug, to, err := b.hubFor(ctx, handle, addr)
@@ -1211,7 +1184,7 @@ func (b *Bot) search(ctx context.Context, m *message, handle, q string) {
 			case row.ClaimedBy != "":
 				mark = " (в работе: " + who(row.ClaimedBy) + ")"
 			}
-			lines = append(lines, fmt.Sprintf("%s · %s · %s%s\n%s/h/%s/m/%s", h.Slug, sender(row.FromHandle, row.FromProject), titleOf(&row), mark, b.publicURL, h.Slug, row.File))
+			lines = append(lines, fmt.Sprintf("%s · %s · %s%s\n%s/h/%s/m/%s", hub.HubLabel(h.Slug), sender(row.FromHandle, row.FromProject), titleOf(&row), mark, b.publicURL, h.Slug, row.File))
 			if len(lines) >= 8 {
 				break
 			}
@@ -1503,10 +1476,13 @@ func (b *Bot) digestText(ctx context.Context, handle string) string {
 			}
 		}
 		if tasks+notes+claimed+done == 0 {
+			if h.Kind == store.KindDirect {
+				continue
+			}
 			lines = append(lines, h.Slug+": тихо")
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s: писем %d (задач %d, заметок %d), взято %d, закрыто %d", h.Slug, tasks+notes, tasks, notes, claimed, done))
+		lines = append(lines, fmt.Sprintf("%s: писем %d (задач %d, заметок %d), взято %d, закрыто %d", hub.HubLabel(h.Slug), tasks+notes, tasks, notes, claimed, done))
 	}
 	if late := b.overdueLines(ctx, handle, hubs); len(late) > 0 {
 		lines = append(lines, fmt.Sprintf("Просрочено: %d", len(late)))
@@ -1566,7 +1542,7 @@ func (b *Bot) overdueLines(ctx context.Context, handle string, hubs []store.Hub)
 			if row.ClaimedBy != "" {
 				taken = "взял " + who(row.ClaimedBy)
 			}
-			out = append(out, fmt.Sprintf("%s · %s · срок %s · %s", h.Slug, titleOf(&row), row.Due, taken))
+			out = append(out, fmt.Sprintf("%s · %s · срок %s · %s", hub.HubLabel(h.Slug), titleOf(&row), row.Due, taken))
 		}
 	}
 	return out
@@ -1604,7 +1580,7 @@ func (b *Bot) inboxItems(ctx context.Context, handle string) []inboxItem {
 			default:
 				continue
 			}
-			line := fmt.Sprintf("%s · %s · %s · %s", h.Slug, label, sender(row.FromHandle, row.FromProject), titleOf(&row))
+			line := fmt.Sprintf("%s · %s · %s · %s", hub.HubLabel(h.Slug), label, sender(row.FromHandle, row.FromProject), titleOf(&row))
 			if pending[row.File] {
 				line += " · на одобрение: /approve " + h.Slug + ":" + row.File
 			}

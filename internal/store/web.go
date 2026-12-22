@@ -294,7 +294,7 @@ func (s *Store) GetWebSession(ctx context.Context, id string) (*WebSession, erro
 	var created, used, botOwner string
 	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.created_at, COALESCE(t.last_used_at, ''), a.bot_owner
 		FROM tokens t JOIN accounts a ON a.handle = t.handle
-		WHERE t.id = ? AND t.scope = '' AND `+liveToken+` AND a.disabled_at IS NULL`, id).
+		WHERE t.id = ? AND t.scope = '' AND `+liveToken+` AND a.disabled_at IS NULL AND NOT `+ssoPaused("a"), id).
 		Scan(&ws.ID, &ws.Handle, &ws.Name, &ws.Kind, &ws.Hub, &ws.Agent, &created, &used, &botOwner)
 	if err != nil {
 		return nil, err

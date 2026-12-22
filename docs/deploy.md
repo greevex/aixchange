@@ -76,6 +76,7 @@ WantedBy=multi-user.target
 | `AIXCHANGE_PUBLIC_URL` | CLI `invite create`, `account login-link` | адрес для ссылок, если не задан `--public-url`; без обоих — из `data/public-url` |
 | `AIXCHANGE_TELEGRAM_TOKEN` | `serve` | включает Telegram-бота (уведомления, ответы, `/send`, вход по ссылке); без неё бот выключен |
 | `AIXCHANGE_SMTP_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_FROM`, `_TLS` | `serve` | почта сервиса (ниже) |
+| `AIXCHANGE_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_NAME`, `_DOMAINS`, `_GROUPS_CLAIM`, `_SCOPES` | `serve` | вход через SSO (ниже) |
 | `AIXCHANGE_MAIL_DIR` | `serve` | вместо SMTP письма складываются файлами — для тестов и отладки |
 | `AIXCHANGE_METRICS_TOKEN` | `serve` | `/metrics` через прокси по `Authorization: Bearer <токен>` |
 | `AIXCHANGE_OUTHOOK_ALLOW_LOCAL=1` | `serve` | исходящим вебхукам можно в сеть сервера (loopback, частные адреса) — тесты, self-host за файрволом |
@@ -105,6 +106,30 @@ AIXCHANGE_SMTP_FROM=aixchange <robot@example.org>   # по умолчанию �
 счётчики почты). Без `AIXCHANGE_METRICS_TOKEN` отдаются только прямым запросом с этой же машины — адрес соединения
 loopback и ни одного заголовка прокси (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`):
 `curl http://127.0.0.1:<порт>/metrics`. С токеном — откуда угодно, токен сравнивается за постоянное время.
+
+### Вход через SSO
+
+Любой поставщик OpenID Connect: Keycloak, Google Workspace, Entra ID, Okta. У поставщика заводится приложение (confidential
+client, authorization code) с адресом возврата `https://<домен>/login/sso/callback`; сервису — настройки в env-файл:
+
+```
+AIXCHANGE_OIDC_ISSUER=https://sso.example.org/realms/corp   # у Google — https://accounts.google.com
+AIXCHANGE_OIDC_CLIENT_ID=aixchange
+AIXCHANGE_OIDC_CLIENT_SECRET=<секрет клиента>
+AIXCHANGE_OIDC_NAME=Keycloak                        # как назвать на кнопке; по умолчанию «SSO»
+# AIXCHANGE_OIDC_DOMAINS=example.org,example.com    # только эти почтовые домены; для Google обязательно
+# AIXCHANGE_OIDC_GROUPS_CLAIM=groups                # поле со списком групп
+# AIXCHANGE_OIDC_SCOPES=groups                      # сверх openid profile email, если поставщик требует
+```
+
+Keycloak: client → Capability config → Client authentication: On; группы — Client scopes → `<client>-dedicated` → Add
+mapper → Group Membership, claim `groups`, «Full group path» можно не выключать. Entra ID присылает идентификаторы групп, а
+не имена: в поле «Имя группы в SSO» пишется идентификатор; если групп у человека слишком много, список не приходит и его
+группы остаются прежними — ограничь их назначенными приложению. Google групп не присылает.
+
+Порядок включения: перезапустить сервис, войти администратору и привязать SSO («Устройства и агенты»), проверить вход
+вторым человеком и только потом ставить «На сайт — только через SSO» в `/admin/org`. Поставщик недоступен или сломана
+настройка — запасной вход с сервера: `aixchange account login-link <handle>`.
 
 ## nginx
 
@@ -193,7 +218,10 @@ http m=POST p=/v1/messages s=201 d=38ms b=96 ip=203.0.113.7 acc=alice dev=d_1a2b
   Telegram и ссылки входа, истёкшие больше суток назад, неиспользованные приглашения, истёкшие больше 30 дней назад,
   отметки уведомлений Telegram сверх последних 20 000, курсоры токенов, отозванных больше 30 дней назад, и сами
   такие токены через 90 дней.
-- **Раз в час** — просроченные задачи (`task.overdue`, сообщение в Telegram).
+- **Раз в час** — просроченные задачи (`task.overdue`, сообщение в Telegram) и задачи без ответа, если хаб это включил
+  (`task.escalated`).
+- **Раз в 5 минут**, если настроена почта, — уведомления тем, кто их включил; утренняя сводка — после 9:00 по часам
+  сервера. 20 неудач подряд — уведомления человеку выключаются, запись `mail.off` в журнале действий.
 
 ## Первичная настройка
 
@@ -242,6 +270,9 @@ aixchange account set <handle> --email name@example.org               # попр
 админка → «Ссылки входа».
 
 ## Человек ушёл
+
+Подключён SSO и задано «подтверждать вход раз в N дней» — отключённый у поставщика человек теряет доступ сам, вместе с
+агентами и ботами, не позже чем через N дней. Дела всё равно надо передать:
 
 Админка → логин человека → «Закрыть доступ и передать дела»: аккаунт отключается, все токены, сессии, коды и ссылки гаснут,
 Telegram отвязывается; общие хабы, боты и открытые задачи получает преемник. Письма и личный хаб остаются. С сервера:
