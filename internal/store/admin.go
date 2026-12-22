@@ -60,6 +60,11 @@ func (s *Store) migrateAdmin() error {
 		`ALTER TABLE messages ADD COLUMN due TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS overdue_sent (hub TEXT NOT NULL, file TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (hub, file))`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(hub UNINDEXED, file UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2')`,
+		// Номер строки FTS по письму (PutBody). Сверка на каждом старте: наполняет таблицу в базе, где её не было, и
+		// подбирает письма, которые записал прежний бинарник после отката.
+		`CREATE TABLE IF NOT EXISTS fts_rows (id INTEGER PRIMARY KEY, hub TEXT NOT NULL, file TEXT NOT NULL, UNIQUE (hub, file))`,
+		`INSERT OR REPLACE INTO fts_rows (id, hub, file) SELECT f.rowid, f.hub, f.file FROM messages_fts f
+			LEFT JOIN fts_rows r ON r.id = f.rowid AND r.hub = f.hub AND r.file = f.file WHERE r.id IS NULL`,
 		`ALTER TABLE messages ADD COLUMN attachments INTEGER NOT NULL DEFAULT 0`,
 		`CREATE TABLE IF NOT EXISTS telegram_mutes (handle TEXT NOT NULL, hub TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (handle, hub))`,
 		`INSERT OR IGNORE INTO frozen_threads (hub, root, at) SELECT hub, file, date FROM messages WHERE frozen = 1`,

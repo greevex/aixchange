@@ -114,7 +114,7 @@ func (s *Store) DeleteHub(ctx context.Context, slug string) error {
 		`DELETE FROM cursors_device WHERE hub = ?`, `DELETE FROM mutes WHERE hub = ?`, `DELETE FROM invites WHERE hub = ?`,
 		`DELETE FROM secret_reads WHERE secret_id IN (SELECT id FROM secrets WHERE hub = ?)`, `DELETE FROM secrets WHERE hub = ?`,
 		`DELETE FROM webhooks WHERE hub = ?`, `DELETE FROM outhooks WHERE hub = ?`, `DELETE FROM approvals WHERE hub = ?`,
-		`DELETE FROM frozen_threads WHERE hub = ?`, `DELETE FROM idem WHERE hub = ?`, `DELETE FROM notify_cursors WHERE hub = ?`, `DELETE FROM overdue_sent WHERE hub = ?`, `DELETE FROM messages_fts WHERE hub = ?`, `DELETE FROM telegram_mutes WHERE hub = ?`,
+		`DELETE FROM frozen_threads WHERE hub = ?`, `DELETE FROM idem WHERE hub = ?`, `DELETE FROM notify_cursors WHERE hub = ?`, `DELETE FROM overdue_sent WHERE hub = ?`, `DELETE FROM messages_fts WHERE hub = ?`, `DELETE FROM fts_rows WHERE hub = ?`, `DELETE FROM telegram_mutes WHERE hub = ?`,
 		`DELETE FROM telegram_msgs WHERE hub = ?`, `DELETE FROM attachments WHERE hub = ?`, `DELETE FROM cursors_slot WHERE hub = ?`, `DELETE FROM web_seen WHERE hub = ?`, `DELETE FROM escalations WHERE hub = ?`, `DELETE FROM direct_hubs WHERE hub = ?`, `DELETE FROM group_hubs WHERE hub = ?`, `DELETE FROM mail_cursors WHERE hub = ?`,
 		`DELETE FROM slot_init WHERE hub = ?`,
 		`DELETE FROM hubs WHERE slug = ?`,
@@ -483,7 +483,7 @@ func (t *Tx) SetIndexedCommit(hub, sha string) error {
 // ClearIndex стирает индекс хаба (перед reindex).
 func (t *Tx) ClearIndex(hub string) error {
 	for _, q := range []string{
-		`DELETE FROM messages WHERE hub = ?`, `DELETE FROM events WHERE hub = ?`, `DELETE FROM messages_fts WHERE hub = ?`,
+		`DELETE FROM messages WHERE hub = ?`, `DELETE FROM events WHERE hub = ?`, `DELETE FROM messages_fts WHERE hub = ?`, `DELETE FROM fts_rows WHERE hub = ?`,
 		`DELETE FROM projects WHERE hub = ?`, `DELETE FROM slots WHERE hub = ?`, `DELETE FROM attachments WHERE hub = ?`,
 		`UPDATE hubs SET seq = 0, indexed_commit = '' WHERE slug = ?`,
 	} {

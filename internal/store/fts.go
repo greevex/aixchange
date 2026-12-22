@@ -2,18 +2,37 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 )
 
 // Полнотекстовый поиск по письмам: FTS5-таблица messages_fts (заголовок и тело) наполняется при индексации,
 // чистится вместе с индексом хаба (reindex, удаление хаба). Токенизатор unicode61 — кириллица и регистр в порядке.
 
-// PutBody кладёт заголовок и тело письма в полнотекстовый индекс (повторно — заменяет).
+// PutBody кладёт заголовок и тело письма в полнотекстовый индекс (повторно — заменяет). Строка FTS5 находится по
+// номеру из fts_rows: условие по колонкам hub и file FTS5 выполняет полным просмотром (всех хабов), и запись
+// каждого письма дорожала бы с числом писем сервиса.
 func (t *Tx) PutBody(hub, file, title, body string) error {
-	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM messages_fts WHERE hub = ? AND file = ?`, hub, file); err != nil {
+	var id int64
+	err := t.tx.QueryRowContext(t.ctx, `SELECT id FROM fts_rows WHERE hub = ? AND file = ?`, hub, file).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		res, err := t.tx.ExecContext(t.ctx, `INSERT INTO fts_rows (hub, file) VALUES (?, ?)`, hub, file)
+		if err != nil {
+			return err
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
+	case err != nil:
 		return err
+	default:
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM messages_fts WHERE rowid = ?`, id); err != nil {
+			return err
+		}
 	}
-	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO messages_fts (hub, file, title, body) VALUES (?, ?, ?, ?)`, hub, file, title, body)
+	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO messages_fts (rowid, hub, file, title, body) VALUES (?, ?, ?, ?, ?)`, id, hub, file, title, body)
 	return err
 }
 
