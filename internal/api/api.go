@@ -33,6 +33,7 @@ type Handler struct {
 	linkRate *ratelimit.Limiter // ссылки входа на сайт по аккаунту
 
 	hintMu sync.Mutex
+	idemMu [64]sync.Mutex    // ключи идемпотентности на время запроса, по хешу (idemLock)
 	hinted map[string]string // токен → день, когда клиенту последний раз советовали обновиться
 }
 

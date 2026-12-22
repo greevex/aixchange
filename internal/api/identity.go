@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"sort"
 	"strings"
@@ -348,6 +349,21 @@ func idemKey(r *http.Request) string {
 func fingerprint(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:8])
+}
+
+// idemLock держит ключ идемпотентности до конца запроса: повтор, пришедший во время первой записи, ждёт её
+// и получает её результат, а не пишет второе письмо. Замков фиксированное число, ключи делят их по хешу.
+// Порядок всегда «ключ, потом замок хаба», поэтому взаимной блокировки нет.
+func (h *Handler) idemLock(r *http.Request, handle string) func() {
+	key := idemKey(r)
+	if key == "" {
+		return func() {}
+	}
+	f := fnv.New32a()
+	_, _ = f.Write([]byte(handle + "\x00" + key))
+	m := &h.idemMu[f.Sum32()%uint32(len(h.idemMu))]
+	m.Lock()
+	return m.Unlock
 }
 
 // idemHit — если ключ уже отработал, отвечает сохранённым результатом и возвращает true.
