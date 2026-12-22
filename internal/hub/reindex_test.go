@@ -128,3 +128,52 @@ func TestReindexKeepsServiceEvents(t *testing.T) {
 		t.Fatal("после пересборки слот получил время пересборки, а не время паспорта")
 	}
 }
+
+// Отметка индекса не в истории main (база из архива не того же момента, что git) — индекс
+// пересобирается, а не накатывает всю историю повторно поверх старых записей.
+func TestIndexToForeignMarkRebuilds(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "aixchange.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(st, dir, "https://x.test")
+	for _, e := range []error{svc.Register(ctx, "alice", "Alice", "a@x"), svc.Register(ctx, "bob", "Bob", "b@x"),
+		svc.CreateHub(ctx, "work", "Work", "immutable", "alice", false), svc.AddMember(ctx, "work", "bob", "member")} {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	repo, err := svc.Open("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := Identity{Handle: "alice", Kind: "device", Role: "owner"}
+	for _, s := range []string{"a", "b", "c"} {
+		unlock := svc.Lock("work")
+		_, err := svc.Send(ctx, "work", repo, alice, SendRequest{To: "bob", Kind: "note", Slug: s, Title: "Письмо " + s, Body: "текст"})
+		unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	evs, _ := st.ListEvents(ctx, "work", 0, 1000)
+	tip, _ := Tip(repo)
+	if err := st.Batch(ctx, func(tx *store.Tx) error {
+		return tx.SetIndexedCommit("work", "1111111111111111111111111111111111111111")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.IndexTo(ctx, repo, "work", tip); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.ListEvents(ctx, "work", 0, 1000)
+	if len(after) != len(evs) {
+		t.Fatalf("событий было %d, после догона с чужой отметкой %d", len(evs), len(after))
+	}
+	if h, _ := st.GetHub(ctx, "work"); h.IndexedCommit != tip.String() {
+		t.Fatalf("отметка индекса %s, ждали %s", h.IndexedCommit, tip)
+	}
+}
