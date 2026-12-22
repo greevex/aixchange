@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/greevex/aixchange/internal/store"
 )
@@ -175,7 +176,26 @@ func (s *Service) InviteQuota(ctx context.Context, handle string) (used, limit i
 	return used, limit
 }
 
-// RepoSize — размер репозитория хаба на диске.
+// repoSizeTTL — сколько живёт посчитанный размер хаба для записи писем (letterRepoSize).
+const repoSizeTTL = time.Minute
+
+type sizeEntry struct {
+	bytes int64
+	at    time.Time
+}
+
+// letterRepoSize — размер хаба для квоты при записи письма: посчитанный не дольше repoSizeTTL назад. Обход
+// каталога стоит O(файлов), а до repack каждое письмо добавляет несколько loose-объектов: на каждой записи он
+// занимал бы больше времени, чем она сама. Письмо мало, минутная неточность квоте не мешает; push и вложения
+// xchg бывают большими и считают размер точно (RepoSize).
+func (s *Service) letterRepoSize(slug string) int64 {
+	if e, ok := s.sizes.Load(slug); ok && time.Since(e.(sizeEntry).at) < repoSizeTTL {
+		return e.(sizeEntry).bytes
+	}
+	return s.RepoSize(slug)
+}
+
+// RepoSize — размер репозитория хаба на диске, посчитанный сейчас.
 func (s *Service) RepoSize(slug string) int64 {
 	var total int64
 	_ = filepath.Walk(s.RepoPath(slug), func(_ string, info os.FileInfo, err error) error {
@@ -184,6 +204,7 @@ func (s *Service) RepoSize(slug string) int64 {
 		}
 		return nil
 	})
+	s.sizes.Store(slug, sizeEntry{total, time.Now()})
 	return total
 }
 
