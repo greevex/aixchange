@@ -30,7 +30,15 @@ var ServiceSignature = object.Signature{Name: "aixchange", Email: "commits@aixch
 
 // OpenRepo открывает bare-репозиторий хаба.
 func OpenRepo(path string) (*git.Repository, error) {
-	return git.PlainOpen(path)
+	repo, err := git.PlainOpen(path)
+	if err != nil {
+		return nil, err
+	}
+	fs, ok := repo.Storer.(*filesystem.Storage)
+	if !ok {
+		return repo, nil
+	}
+	return git.Open(newHubStorage(fs), nil)
 }
 
 // CreateRepo создаёт пустой bare-репозиторий с HEAD → main.
@@ -374,7 +382,7 @@ const refLock = "aixchange-ref.lock"
 // rename на место ссылки, fsync каталога: сбой в любой момент оставляет старое или новое значение, а не пустой
 // или оборванный файл.
 func SetRef(repo *git.Repository, name plumbing.ReferenceName, old, new plumbing.Hash) error {
-	st, ok := repo.Storer.(*filesystem.Storage)
+	st, ok := fsStorage(repo)
 	if !ok { // хранилище в памяти (тесты)
 		if cur, err := refHash(repo, name); err != nil {
 			return err
@@ -480,7 +488,7 @@ func syncDir(dir string) error {
 
 // syncObjects сбрасывает на диск loose-объекты hs и их каталоги (до перестановки ссылки на них).
 func syncObjects(repo *git.Repository, hs []plumbing.Hash) error {
-	st, ok := repo.Storer.(*filesystem.Storage)
+	st, ok := fsStorage(repo)
 	if !ok || len(hs) == 0 {
 		return nil
 	}
@@ -527,6 +535,7 @@ func (w *objWriter) put(obj plumbing.EncodedObject) (plumbing.Hash, error) {
 // записи сначала проверяются валидатором, и только потом переставляют main. Новые объекты
 // к возврату уже на диске (fsync).
 func BuildCommit(repo *git.Repository, parent plumbing.Hash, changes map[string][]byte, author, committer object.Signature, message string) (plumbing.Hash, error) {
+	syncPacks(repo)
 	ow := &objWriter{repo: repo}
 	var base *object.Tree
 	if !parent.IsZero() {
