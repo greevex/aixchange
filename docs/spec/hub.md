@@ -263,6 +263,7 @@ messages      (hub, file, dir, from_handle, from_project, to_label, kind task|no
                status open|done|note, claimed_by, thread_root, trust, secret_flag, attachments, seq_created,
                seq_updated, commit_sha, received_at)            PK (hub, file): имя письма уникально в хабе
 messages_fts  FTS5 (hub, file, title, body)
+fts_rows      (id, hub, file)                                    номер строки messages_fts по письму, сверяется при старте
 attachments   (hub, file, name, path, size, by)                  где лежит вложение письма
 events        (hub, seq, type, file, payload, commit_sha, created_at)   PK (hub, seq)
 projects      (hub, name, repo_url, owner)
