@@ -623,6 +623,13 @@ func (s *Service) IndexTo(ctx context.Context, repo *git.Repository, slug string
 		if old == tip {
 			return nil
 		}
+		// Отметка индекса не в истории main (восстановили из архива git или базу не от того же момента): догонять
+		// «от old» значило бы пройти всю историю заново и задвоить события и уведомления. Пересобираем индекс.
+		if ok, err := IsAncestor(repo, old, tip); err != nil || !ok {
+			log.Printf("хаб %s: отметка индекса %s не предок %s — пересборка индекса", slug, short(old), short(tip))
+			_, err := Reindex(ctx, s.Store, repo, slug)
+			return err
+		}
 		commits, err := CommitsBetween(repo, old, tip, 0)
 		if err != nil {
 			return err
