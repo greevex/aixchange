@@ -717,7 +717,7 @@ run curl -s "$WEB/login/recover"; assert_contains "$OUT" "Прислать сс�
 run A account set zoe --email "кривая"; assert_eq "$RC" 1 "кривая почта из CLI"; assert_contains "$OUT" "не похоже на почту"
 run A account set zoe --email zoya@example.com; assert_eq "$RC" 0 "account set --email"; assert_contains "$OUT" "почта zoya@example.com"
 run curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -d "who=zoe" "$WEB/login/recover"; assert_contains "$OUT" "303 "; assert_contains "$OUT" "sent=1"
-MF=""; for i in $(seq 1 50); do MF=$(ls "$SB/mail"/*zoya@example.com.eml 2>/dev/null | head -1); [ -n "$MF" ] && break; sleep 0.1; done
+MF=""; for i in $(seq 1 50); do MF=$(ls "$SB/mail"/*zoya@example.com.eml 2>/dev/null | head -1) || true; [ -n "$MF" ] && break; sleep 0.1; done
 [ -n "$MF" ] && ok "письмо восстановления ушло на почту аккаунта" || fail "письма нет" "$(ls "$SB/mail" 2>&1)"
 assert_contains "$(cat "$MF")" "Логин zoe:"; assert_contains "$(cat "$MF")" "To: <zoya@example.com>"
 LK4=$(grep -oE '/login/k/[a-z2-7]{30,}' "$MF" | head -1); ZJ2="$SB/cookies-zoe2"

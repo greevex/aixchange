@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/greevex/aixchange/internal/store"
@@ -176,8 +177,12 @@ func (s *Service) InviteQuota(ctx context.Context, handle string) (used, limit i
 	return used, limit
 }
 
-// repoSizeTTL — сколько живёт посчитанный размер хаба для записи писем (letterRepoSize).
-const repoSizeTTL = time.Minute
+// repoSizeTTL — сколько живёт посчитанный размер хаба для записи писем (letterRepoSize); запись крупнее
+// smallWrite (вложения через API, сайт и Telegram) считает размер точно.
+const (
+	repoSizeTTL = time.Minute
+	smallWrite  = 256 << 10
+)
 
 type sizeEntry struct {
 	bytes int64
@@ -187,24 +192,36 @@ type sizeEntry struct {
 // letterRepoSize — размер хаба для квоты при записи письма: посчитанный не дольше repoSizeTTL назад. Обход
 // каталога стоит O(файлов), а до repack каждое письмо добавляет несколько loose-объектов: на каждой записи он
 // занимал бы больше времени, чем она сама. Письмо мало, минутная неточность квоте не мешает; push и вложения
-// xchg бывают большими и считают размер точно (RepoSize).
-func (s *Service) letterRepoSize(slug string) int64 {
+// бывают большими и считают размер точно (RepoSize).
+func (s *Service) letterRepoSize(slug string, changes map[string][]byte) int64 {
+	n := 0
+	for _, b := range changes {
+		n += len(b)
+	}
+	if n > smallWrite {
+		return s.RepoSize(slug)
+	}
 	if e, ok := s.sizes.Load(slug); ok && time.Since(e.(sizeEntry).at) < repoSizeTTL {
 		return e.(sizeEntry).bytes
 	}
 	return s.RepoSize(slug)
 }
 
-// RepoSize — размер репозитория хаба на диске, посчитанный сейчас.
+// RepoSize — размер репозитория хаба на диске, посчитанный сейчас, вместе с карантином push. Для писем
+// запоминается без карантина: отклонённый push его сотрёт, и письма не должны ждать минуту.
 func (s *Service) RepoSize(slug string) int64 {
-	var total int64
-	_ = filepath.Walk(s.RepoPath(slug), func(_ string, info os.FileInfo, err error) error {
+	var total, incoming int64
+	quarantine := filepath.Join(s.RepoPath(slug), "objects", incomingPrefix)
+	_ = filepath.Walk(s.RepoPath(slug), func(path string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() {
 			total += info.Size()
+			if strings.HasPrefix(path, quarantine) {
+				incoming += info.Size()
+			}
 		}
 		return nil
 	})
-	s.sizes.Store(slug, sizeEntry{total, time.Now()})
+	s.sizes.Store(slug, sizeEntry{total - incoming, time.Now()})
 	return total
 }
 
