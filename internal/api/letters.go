@@ -117,6 +117,7 @@ func (h *Handler) doSend(w http.ResponseWriter, r *http.Request, t *store.Token,
 		return
 	}
 	fp := fingerprint("send", sess.Hub, req.To, req.Slug, req.Kind, req.Re, req.Title, req.Body, req.Raw)
+	defer h.idemLock(r, t.Handle)()
 	if h.idemHit(w, r, t.Handle, "отправлено", fp) {
 		return
 	}
@@ -652,16 +653,18 @@ func (h *Handler) reply(w http.ResponseWriter, r *http.Request, t *store.Token, 
 		fail(w, r, 400, "закрываются только задачи, а "+file+" — сообщение", "ответь без --done: отвеченное сообщение и так считается прочитанным")
 		return
 	}
-	if done && row.Status == "done" {
-		fail(w, r, 409, "задача "+file+" уже закрыта", "ответь без --done")
-		return
-	}
 	op := "reply"
 	if done {
 		op = "reply-done"
 	}
+	// раньше проверки статуса: повтор после потерянного ответа (задачу закрыл первый запрос) — «повтор», а не 409
 	fp := fingerprint(op, sess.Hub, file, req.Slug, kind, req.Title, req.Body)
+	defer h.idemLock(r, t.Handle)()
 	if h.idemHit(w, r, t.Handle, "отправлено", fp) {
+		return
+	}
+	if done && row.Status == "done" {
+		fail(w, r, 409, "задача "+file+" уже закрыта", "ответь без --done")
 		return
 	}
 	// агент, которому письмо адресовано: им отвечаем, если клиент не в репозитории
@@ -788,6 +791,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, t *store.Token
 		}
 	}
 	fp := fingerprint("forward", sess.Hub, file, dst.Hub, to, note)
+	defer h.idemLock(r, t.Handle)()
 	if h.idemHit(w, r, t.Handle, "переслано", fp) {
 		return
 	}
