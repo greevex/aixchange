@@ -667,3 +667,39 @@ func TestRepackUnderLoad(t *testing.T) {
 	}
 	t.Logf("проходов упаковки: %d, чтений %d, удалений %d", passes, reads.Load(), erases.Load()/2)
 }
+
+// Индекс pack один раз не прочитался: ответ - настоящая ошибка, а не «объекта нет», и хаб после этого читается.
+func TestReadAfterIdxFailure(t *testing.T) {
+	svc := newHubSvc(t)
+	mustNote(t, svc, "one")
+	if err := svc.RepackHub("work"); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := svc.Open("work")
+	tip, _ := Tip(repo)
+	idx, _ := filepath.Glob(filepath.Join(svc.RepoPath("work"), "objects", "pack", "pack-*.idx"))
+	if len(idx) != 1 {
+		t.Fatal(idx)
+	}
+	good, err := os.ReadFile(idx[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(b []byte) {
+		t.Helper()
+		if err := os.Remove(idx[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(idx[0], b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(good[:len(good)/2])
+	if _, err := repo.CommitObject(tip); err == nil || errors.Is(err, plumbing.ErrObjectNotFound) {
+		t.Errorf("ждали ошибку индекса, получили %v", err)
+	}
+	put(good)
+	if _, err := repo.CommitObject(tip); err != nil {
+		t.Errorf("индекс снова цел, а хаб не читается: %v", err)
+	}
+}

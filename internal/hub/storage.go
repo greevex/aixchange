@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type hubStorage struct {
 type packView struct {
 	*filesystem.Storage
 	packs []plumbing.Hash
+	err   error // не все индексы прочитались (диск, дескрипторы): снимок неполный
 }
 
 func newHubStorage(st *filesystem.Storage) *hubStorage {
@@ -74,7 +76,9 @@ func (f hubFS) Chmod(name string, mode os.FileMode) error {
 }
 
 // load читает индексы всех pack в новый снимок. Листинг каталога не атомарен: прочитанный посреди подмены, он может
-// не увидеть ни прежнего pack, ни нового. Поэтому снимок берётся, только если до и после загрузки список один.
+// не увидеть ни прежнего pack, ни нового. Поэтому снимок берётся, только если до и после загрузки список один. Индекс не
+// прочитался, хотя список не менялся, — снимок неполный: его ошибка идёт в ответ, а следующее неудачное чтение
+// загружает индексы заново.
 func (s *hubStorage) load() *packView {
 	var v *packView
 	for i := 0; i < 5; i++ {
@@ -82,8 +86,11 @@ func (s *hubStorage) load() *packView {
 		st := filesystem.NewStorage(s.Storage.Filesystem(), cache.NewObjectLRUDefault())
 		err := st.HasEncodedObject(plumbing.ZeroHash) // такого объекта нет: go-git просмотрит все idx
 		after, _ := s.Storage.ObjectPacks()
-		v = &packView{st, after}
-		if errors.Is(err, plumbing.ErrObjectNotFound) && slices.Equal(before, after) { // имена идут по порядку
+		if errors.Is(err, plumbing.ErrObjectNotFound) {
+			err = nil
+		}
+		v = &packView{st, after, err}
+		if slices.Equal(before, after) { // имена идут по порядку
 			break
 		}
 	}
@@ -109,7 +116,7 @@ func (s *hubStorage) refresh(old *packView) *packView {
 	if v := s.cur.Load(); v != old { // уже обновила другая горутина
 		return v
 	}
-	if now, err := s.Storage.ObjectPacks(); err != nil || slices.Equal(now, old.packs) {
+	if now, err := s.Storage.ObjectPacks(); err != nil || old.err == nil && slices.Equal(now, old.packs) {
 		return nil
 	}
 	v := s.load()
@@ -127,6 +134,9 @@ func (s *hubStorage) retry(read func(*filesystem.Storage) error) error {
 			break
 		}
 		err = read(v.Storage)
+	}
+	if v = s.cur.Load(); v.err != nil && errors.Is(err, plumbing.ErrObjectNotFound) {
+		return fmt.Errorf("индексы pack прочитаны не все: %w", v.err) // объект, может быть, есть
 	}
 	return err
 }
