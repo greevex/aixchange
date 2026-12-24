@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -205,5 +207,96 @@ func unpack(t *testing.T, tgz, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Упаковка идёт, пока пишется архив: хаб из архива цел, снятый main в нём читается со всей историей.
+func TestBackupDuringRepack(t *testing.T) {
+	ctx, data := context.Background(), t.TempDir()
+	st, err := store.Open(filepath.Join(data, "aixchange.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := hub.NewService(st, data, "https://x.test")
+	for _, e := range []error{svc.Register(ctx, "alice", "Alice", "a@x"), svc.CreateHub(ctx, "work", "Work", "immutable", "alice", false)} {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	send := func(slug string) error {
+		repo, err := svc.Open("work")
+		if err != nil {
+			return err
+		}
+		defer svc.Lock("work")()
+		_, err = svc.Send(ctx, "work", repo, hub.Identity{Handle: "alice", Kind: "device", Role: "owner"},
+			hub.SendRequest{To: "alice", Kind: "note", Slug: slug, Title: slug, Body: "текст"})
+		return err
+	}
+	check := func(path string) {
+		t.Helper()
+		out := t.TempDir()
+		unpack(t, path, out)
+		repo, err := hub.OpenRepo(filepath.Join(out, "data", "hubs", "work.git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tip, err := hub.Tip(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hub.CheckObjects(repo, [20]byte{}, tip); err != nil {
+			t.Fatalf("история из архива не цела: %v", err)
+		}
+	}
+	defer func(f func()) { backupAfterRefs = f }(backupAfterRefs)
+
+	// 1. весь проход — между ссылками и объектами
+	for i := range 3 {
+		if err := send(fmt.Sprintf("a%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backupAfterRefs = func() {
+		if err := errors.Join(send("during"), svc.RepackHub("work")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := runBackup(data, t.TempDir(), 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(path)
+
+	// 2. письма и упаковка всё время, пока архивы пишутся один за другим
+	backupAfterRefs = func() {}
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if err := errors.Join(send(fmt.Sprintf("b%d", i)), svc.RepackHub("work")); err != nil {
+				done <- err
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	for range 8 {
+		path, err := runBackup(data, t.TempDir(), 0, time.Now())
+		if err != nil {
+			t.Error(err)
+			break
+		}
+		check(path)
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

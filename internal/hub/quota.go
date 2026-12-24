@@ -208,11 +208,16 @@ func (s *Service) letterRepoSize(slug string, changes map[string][]byte) int64 {
 }
 
 // RepoSize — размер репозитория хаба на диске, посчитанный сейчас, вместе с карантином push. Для писем
-// запоминается без карантина: отклонённый push его сотрёт, и письма не должны ждать минуту.
+// запоминается без карантина: отклонённый push его сотрёт, и письма не должны ждать минуту. Недописанный pack
+// упаковки (repack.go) не считается вовсе: он заменит прежние, а не добавится к ним;
+// так же и loose-копии упакованного, которые она ещё не успела удалить.
 func (s *Service) RepoSize(slug string) int64 {
 	var total, incoming int64
 	quarantine := filepath.Join(s.RepoPath(slug), "objects", incomingPrefix)
 	_ = filepath.Walk(s.RepoPath(slug), func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.IsDir() && strings.HasPrefix(info.Name(), repackPrefix) {
+			return filepath.SkipDir
+		}
 		if err == nil && !info.IsDir() {
 			total += info.Size()
 			if strings.HasPrefix(path, quarantine) {
@@ -221,6 +226,9 @@ func (s *Service) RepoSize(slug string) int64 {
 		}
 		return nil
 	})
+	if n, ok := s.copies.Load(slug); ok {
+		total -= n.(int64)
+	}
 	s.sizes.Store(slug, sizeEntry{total - incoming, time.Now()})
 	return total
 }

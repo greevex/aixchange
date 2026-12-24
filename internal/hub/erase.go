@@ -146,6 +146,7 @@ func (s *Service) EraseLetter(ctx context.Context, slug, file, by, reason string
 			return nil, fmt.Errorf("письмо удалено из истории, но индекс не пересобран: %w (aixchange reindex %s)", err, slug)
 		}
 	}
+	s.dropRepackTemp(slug)
 	if err := s.dropUnreachable(repo); err != nil {
 		log.Printf("hub %s: старые объекты после удаления письма не стёрты: %v (сотрёт ночная упаковка)", slug, err)
 	}
@@ -305,7 +306,8 @@ func (s *Service) orphanAtts(repo *git.Repository, tip plumbing.Hash, content st
 }
 
 // dropUnreachable стирает всё, на что не ведёт ни одна ссылка: пакеты переписываются из достижимого, loose-объекты
-// удаляются без отсрочки. Вызывать под Lock хаба: push в это время лежит в карантине и сюда не попадает.
+// удаляются без отсрочки. Вызывать под Lock хаба: push в это время лежит в карантине и сюда не попадает, а упаковка,
+// начатая до удаления письма, свой pack в хаб не перенесёт (repack.go).
 func (s *Service) dropUnreachable(repo *git.Repository) error {
 	if err := repo.RepackObjects(&git.RepackConfig{OnlyDeletePacksOlderThan: time.Now().Add(time.Second)}); err != nil {
 		return fmt.Errorf("упаковка: %w", err)

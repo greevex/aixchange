@@ -35,8 +35,9 @@ type Service struct {
 	signals   map[string]*changeSignal
 	vault     []byte // ключ vault (см. vault.go), читается лениво
 
-	org   atomic.Value // orgCache: настройки организации
-	sizes sync.Map     // хаб → sizeEntry (letterRepoSize)
+	org    atomic.Value // orgCache: настройки организации
+	sizes  sync.Map     // хаб → sizeEntry (letterRepoSize)
+	copies sync.Map     // хаб → сколько байт занимают loose-копии, которые удаляет идущая упаковка (dropCopies)
 }
 
 // NewService создаёт сервис над каталогом данных.
@@ -422,31 +423,6 @@ func (s *Service) Repack(ctx context.Context) (int, error) {
 		return n, fmt.Errorf("не упакованы хабы (%d): %s — причины в журнале", len(failed), strings.Join(failed, ", "))
 	}
 	return n, nil
-}
-
-// pruneAge — сколько живёт недостижимый объект: дольше любой записи и любого push, который его ещё читает.
-const pruneAge = 24 * time.Hour
-
-// RepackHub упаковывает один хаб (под Lock): удаляет брошенные карантины push и недостижимые loose-объекты
-// старше суток (отклонённые серверные записи, push до карантина), затем упаковывает достижимое.
-func (s *Service) RepackHub(slug string) error {
-	unlock := s.Lock(slug)
-	defer unlock()
-	defer s.sizes.Delete(slug) // размер изменится скачком
-	s.dropStaleIncoming(slug, pruneAge)
-	repo, err := s.Open(slug)
-	if err != nil {
-		return err
-	}
-	tip, err := Tip(repo)
-	if err != nil || tip.IsZero() {
-		return err
-	}
-	// Handler обязателен: go-git зовёт его без проверки на nil
-	if err := repo.Prune(git.PruneOptions{OnlyObjectsOlderThan: time.Now().Add(-pruneAge), Handler: repo.DeleteObject}); err != nil {
-		return fmt.Errorf("prune: %w", err)
-	}
-	return repo.RepackObjects(&git.RepackConfig{OnlyDeletePacksOlderThan: time.Now()})
 }
 
 // AddMember добавляет участника: запись в базе и, если хаб не пуст, строка в contacts.md
