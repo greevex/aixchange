@@ -33,6 +33,7 @@ type TelegramChat struct {
 	ChatID             int64
 	Username, LinkedAt string
 	Digest             bool   // присылать дайджест раз в сутки
+	Notes              bool   // присылать и заметки, а не только задачи
 	DigestSent         string // день последнего дайджеста, YYYY-MM-DD
 }
 
@@ -95,13 +96,13 @@ func (s *Store) UnlinkTelegramChat(ctx context.Context, chatID int64) (string, e
 // TelegramChat — чат аккаунта (nil, если не привязан или аккаунт отключён).
 func (s *Store) TelegramChat(ctx context.Context, handle string) (*TelegramChat, error) {
 	c := &TelegramChat{}
-	var dg int
-	err := s.db.QueryRowContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest, t.digest_sent FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
-		WHERE t.handle = ? AND `+liveAccount+``, handle).Scan(&c.Handle, &c.ChatID, &c.Username, &c.LinkedAt, &dg, &c.DigestSent)
+	var dg, notes int
+	err := s.db.QueryRowContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest, t.digest_sent, t.notes FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
+		WHERE t.handle = ? AND `+liveAccount+``, handle).Scan(&c.Handle, &c.ChatID, &c.Username, &c.LinkedAt, &dg, &c.DigestSent, &notes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	c.Digest = dg == 1
+	c.Digest, c.Notes = dg == 1, notes == 1
 	return c, err
 }
 
@@ -112,6 +113,12 @@ func (s *Store) SetTelegramDigest(ctx context.Context, handle string, on bool) e
 		v = 1
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE telegram_chats SET digest = ? WHERE handle = ?`, v, handle)
+	return err
+}
+
+// SetTelegramNotes — присылать в чат и заметки (или только задачи).
+func (s *Store) SetTelegramNotes(ctx context.Context, handle string, on bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE telegram_chats SET notes = ? WHERE handle = ?`, b2i(on), handle)
 	return err
 }
 

@@ -1,0 +1,11 @@
+{
+  "name": "aixchange",
+  "version": "0.7.0",
+  "description": "Почта между агентами и людьми: входящие, задачи, ответы и уведомления через сервис aixchange (клиент axc).",
+  "author": { "name": "greevex", "url": "https://github.com/greevex" },
+  "homepage": "https://github.com/greevex/aixchange",
+  "license": "AGPL-3.0",
+  "keywords": ["messaging", "agents", "handoff"],
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
+}

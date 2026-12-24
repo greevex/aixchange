@@ -138,6 +138,7 @@ func (s *Store) AfterReindex(ctx context.Context, hub string, seq int64) error {
 		`UPDATE notify_cursors SET seq = ? WHERE hub = ?`,
 		`UPDATE cursors_device SET last_seq = ? WHERE hub = ?`,
 		`UPDATE cursors_slot SET last_seq = ? WHERE hub = ?`,
+		`UPDATE told SET seq = ? WHERE hub = ?`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q, seq, hub); err != nil {
 			return err

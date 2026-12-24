@@ -1,0 +1,11 @@
+{
+  "description": "Новые письма aixchange — в начале сессии и перед сообщением человека, о каждом один раз; нового нет — вывод пустой.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "\"${PLUGIN_ROOT}/bin/axc\" hook codex || true", "commandWindows": "& \"${PLUGIN_ROOT}/bin/axc.cmd\" hook codex", "timeout": 15 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "\"${PLUGIN_ROOT}/bin/axc\" hook codex || true", "commandWindows": "& \"${PLUGIN_ROOT}/bin/axc.cmd\" hook codex", "timeout": 15 } ] }
+    ]
+  }
+}

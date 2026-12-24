@@ -38,6 +38,8 @@ esac
 
 r="$T/resp/$n"
 [ -e "$r.code" ] || [ -e "$r.rc" ] || [ -e "$r.body" ] || r="$T/resp/default"
+# N.tick — сколько секунд «длился» запрос: двигает поддельные часы
+if [ -f "$r.tick" ] && [ -f "$T/clock" ]; then echo $(( $(cat "$T/clock") + $(cat "$r.tick") )) > "$T/clock"; fi
 code=200; [ ! -f "$r.code" ] || code=$(cat "$r.code")
 rc=0; [ ! -f "$r.rc" ] || rc=$(cat "$r.rc")
 pat='%{http_code}'

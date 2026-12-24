@@ -178,7 +178,8 @@ func cmdServe(args []string) error {
 	mux := http.NewServeMux()
 	gs := gitserver.New(svc)
 	gs.Register(mux)
-	api.New(svc).Register(mux)
+	ah := api.New(svc)
+	ah.Register(mux)
 	mcp.New(mux, version).Register(mux) // MCP поверх /v1: внутренние вызовы идут в тот же mux
 	wh := web.New(svc, secret, *publicURL)
 	var notifier outhook.Notifier
@@ -187,6 +188,7 @@ func cmdServe(args []string) error {
 		wh.Telegram = bot
 		notifier = bot
 		svc.Alerts = bot
+		ah.BotName = bot.Name
 		go func() {
 			if err := bot.Run(context.Background()); err != nil {
 				log.Printf("telegram: %v", err)

@@ -1449,3 +1449,27 @@ func TestAgentSignature(t *testing.T) {
 		t.Errorf("/search взятой задачи: %q", txt)
 	}
 }
+
+// Заметки бот присылает только тому, кто попросил: /notes on.
+func TestNotesOptIn(t *testing.T) {
+	w := newWorld(t)
+	w.link("bob", 42)
+	w.must(w.bot.NotifyTick(w.ctx))
+	note := func(slug, title string) []string {
+		before := w.fake.count()
+		w.letter("alice", "owner", hub.SendRequest{To: "bob", Slug: slug, Title: title, Kind: "note"})
+		w.must(w.bot.NotifyTick(w.ctx))
+		return w.fake.textsTo(42, before)
+	}
+	if got := note("n1", "Первая"); len(got) != 0 {
+		t.Errorf("заметка пришла без спроса: %q", got)
+	}
+	w.say(42, "/notes on")
+	if got := note("n2", "Вторая"); len(got) != 1 || !strings.Contains(got[0], "заметка от alice") || strings.Contains(got[0], "/done") {
+		t.Errorf("после /notes on: %q", got)
+	}
+	w.say(42, "/notes off")
+	if got := note("n3", "Третья"); len(got) != 0 {
+		t.Errorf("после /notes off: %q", got)
+	}
+}

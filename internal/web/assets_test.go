@@ -19,11 +19,12 @@ func TestTemplatesParse(t *testing.T) {
 	}
 }
 
-// Сервер раздаёт копии файлов плагина (/axc, /skill); копии не должны отставать от plugin/.
+// Сервер раздаёт копии файлов плагина (/axc, /skill, /plugin/opencode.js); копии не должны отставать от plugin/.
 func TestEmbeddedPluginAssetsMatch(t *testing.T) {
 	for _, c := range []struct{ embedded, source string }{
 		{"static/axc", "../../plugin/bin/axc"},
 		{"static/skill.md", "../../plugin/skills/exchange/SKILL.md"},
+		{"static/opencode.js", "../../plugin/opencode/aixchange.js"},
 	} {
 		want, err := os.ReadFile(c.source)
 		if err != nil {

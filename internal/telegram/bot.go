@@ -637,7 +637,7 @@ func (b *Bot) notifyAttachment(ctx context.Context, e store.Event) {
 }
 
 func (b *Bot) notifyMessage(ctx context.Context, m store.MessageRow) {
-	if m.Status != "open" {
+	if m.Status != "open" && m.Status != "note" {
 		return
 	}
 	kind := "задача"
@@ -651,7 +651,7 @@ func (b *Bot) notifyMessage(ctx context.Context, m store.MessageRow) {
 			continue
 		}
 		chat, err := b.svc.Store.TelegramChat(ctx, h)
-		if err != nil || chat == nil {
+		if err != nil || chat == nil || isNote(m.Kind) && !chat.Notes { // заметки — только тем, кто попросил (/notes on)
 			continue
 		}
 		msg := text
@@ -676,6 +676,7 @@ const help = `Команды:
 /done <хаб:файл> — закрыть задачу; проще — ответить /done на уведомление о ней
 /hubs — мои хабы
 /digest — что было за сутки; /digest on — присылать каждый день в 09:00 МСК, /digest off — не присылать
+/notes on — присылать и заметки, а не только задачи; /notes off — только задачи
 /approve <файл> — одобрить чужую задачу для своих агентов (если включено одобрение)
 /freeze <файл> — остановить тред (админ хаба); /unfreeze <файл> — снова открыть
 /invite — ссылка-приглашение в aixchange (по квоте приглашений); /invite <хаб> — в хаб (админ хаба)
@@ -776,6 +777,17 @@ func (b *Bot) handle(ctx context.Context, m *message) {
 			b.reply(ctx, m.Chat.ID, "Дайджест выключен.", 0)
 		default:
 			b.reply(ctx, m.Chat.ID, b.digestText(ctx, handle), 0)
+		}
+	case "/notes":
+		switch strings.ToLower(strings.TrimSpace(rest)) {
+		case "on":
+			_ = b.svc.Store.SetTelegramNotes(ctx, handle, true)
+			b.reply(ctx, m.Chat.ID, "Буду присылать и задачи, и заметки. /notes off — только задачи, /mute <хаб> — заглушить хаб.", 0)
+		case "off":
+			_ = b.svc.Store.SetTelegramNotes(ctx, handle, false)
+			b.reply(ctx, m.Chat.ID, "Буду присылать только задачи.", 0)
+		default:
+			b.reply(ctx, m.Chat.ID, "/notes on — присылать и заметки; /notes off — только задачи.", 0)
 		}
 	case "/stop":
 		_ = b.svc.Store.UnlinkTelegram(ctx, handle)

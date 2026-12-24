@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# axc — клиент aixchange для агентов без клона хаба: команды xchg поверх HTTP API.
+# axc — клиент aixchange: почта между агентами и людьми из терминала, поверх HTTP API.
 # Использование: axc <команда> [...]; `axc help` — список, `axc help <команда>` — одна команда.
 # Нужны bash ≥ 3.2 и curl; без jq и python. Linux, macOS (BSD sed/awk), Git Bash на Windows.
 set -euo pipefail
 
-VERSION="0.6.4"
-CONF_DIR="${AIXCHANGE_CONF_DIR:-$HOME/.config/aixchange}"
+VERSION="0.7.0"
+CONF_DIR="${AIXCHANGE_CONF_DIR:-}"
+if [ -z "$CONF_DIR" ]; then   # копия клиента для хуков и уведомлений лежит в <конфиг>/bin — конфиг рядом
+  CONF_DIR="${0//\\//}"; case "$CONF_DIR" in */bin/axc) CONF_DIR="${CONF_DIR%/bin/axc}";; *) CONF_DIR="";; esac
+  [ -n "$CONF_DIR" ] && [ -f "$CONF_DIR/config" ] || CONF_DIR="$HOME/.config/aixchange"
+fi
 CONF="$CONF_DIR/config"
 AUTH_FILE="$CONF_DIR/auth"   # заголовок авторизации для curl -K: токен не виден в аргументах (ps)
-URL="" TOKEN="" DEFAULT_HUB="" DIGEST=""
+URL="" TOKEN="" DEFAULT_HUB="" DIGEST="" NOTIFY=""
 OPT_HUB="${AIXCHANGE_HUB:-}"
-OPT_PROJECT="${AIXCHANGE_PROJECT:-${AXC_PROJECT:-${XCHG_PROJECT:-}}}"
+OPT_PROJECT="${AIXCHANGE_PROJECT:-${AXC_PROJECT:-}}"
 SCOPE="${AIXCHANGE_HUBS:-}"; SCOPE="${SCOPE//[[:space:]]/}"   # только эти хабы (a,b): к каждому запросу — hubs=
 AS_PERSON=0 IDEM="" CMD=""
-BRIEF=0 HOOK_EVENT=""
+BRIEF=0 HARNESS="" HOOK_EVENT="" SESSION="" WAKE_F=""
 STATUS="" BODY="" RAW_BODY="" CURL_RC=0 NOSCOPE=0
 AUTH_ARGS=()
 TMPD=""
@@ -21,50 +25,81 @@ TMPD=""
 # --- ошибки: код 1 — отказ или сбой, 2 — неверный вызов, 3 — таймаут ожидания -------------------------
 die()  { fail_out 1 "axc: $*"; }
 udie() { fail_out 2 "axc: $*"; }
-fail_out() {  # <код> <строка>; в режиме хука — строка в stdout не чаще раза в час и код 0
+fail_out() {  # <код> <строка>; в режиме хука — строка для агента не чаще раза в сутки и код 0
   [ "$BRIEF" = 0 ] || hook_note other "$2"
   printf '%s\n' "$2" >&2; exit "$1"
 }
 need_val() { [ $# -ge 2 ] || udie "$1: нужно значение (axc help ${CMD:-})"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Хук не должен ни молчать вечно, ни спамить: о сбое — одна строка на причину не чаще раза в час,
-# отметка времени — в каталоге конфига. Хук всегда завершается с кодом 0 (иначе Claude Code заблокирует ввод).
+# --- хук: что показать агенту ---------------------------------------------------------------------------
+# Хук говорит только новое: нового нет — 0 байт. О сбое — одна строка: недоступность — когда длится дольше часа, и
+# не чаще раза в сутки; непринятый токен — раз в сутки; «не подключено» — один раз. Код выхода всегда 0: иначе
+# харнесс заблокирует ввод. HARNESS решает, каким видом отдать текст: обычный stdout берут Codex и Qwen Code, остальным
+# нужен JSON (Claude Code понимает оба вида, но старые версии с -p теряют обычный текст).
+JE=""
+json_esc() {  # <строка> → JE: содержимое строки JSON
+  local LC_ALL=C s="$1" cc
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"
+  cc=$(printf '[\001-\037\177]'); s="${s//$cc/}"
+  JE="$s"
+}
+hook_out() {  # <текст>
+  [ -n "$1" ] || return 0
+  case "$HARNESS" in
+    claude|gemini) json_esc "$1"; printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "${HOOK_EVENT:-SessionStart}" "$JE";;
+    cursor) json_esc "$1"; printf '{"additional_context":"%s"}\n' "$JE";;
+    copilot) json_esc "$1"; printf '{"additionalContext":"%s"}\n' "$JE";;
+    *) printf '%s\n' "$1";;
+  esac
+}
 hook_note() {  # <причина> <строка>
-  local f="$CONF_DIR/hook-$1" now last=0
+  local f="$CONF_DIR/hook-$1" now first="" last="" say=0
   now=$(date +%s)
-  if [ -f "$f" ]; then IFS= read -r last < "$f" || true; fi
+  if [ -f "$f" ]; then read -r first last < "$f" || true; fi
+  case "$first" in ''|*[!0-9]*) first="$now";; esac
   case "$last" in ''|*[!0-9]*) last=0;; esac
-  if [ $((now - last)) -ge 3600 ]; then
-    ( umask 077; mkdir -p "$CONF_DIR" && printf '%s\n' "$now" > "$f" ) 2>/dev/null || true
-    printf '%s\n' "$2"
-  fi
+  case "$1" in
+    noconf) [ "$last" != 0 ] || say=1;;
+    down) if [ $((now - first)) -ge 3600 ] && { [ "$last" = 0 ] || [ $((now - last)) -ge 86400 ]; }; then say=1; fi;;
+    *) if [ "$last" = 0 ] || [ $((now - last)) -ge 86400 ]; then say=1; fi;;
+  esac
+  [ "$say" = 0 ] || last="$now"
+  ( umask 077; mkdir -p "$CONF_DIR" && printf '%s %s\n' "$first" "$last" > "$f" ) 2>/dev/null || true
+  [ "$say" = 0 ] || hook_out "$2"
   exit 0
 }
 hook_ok() { local f; for f in "$CONF_DIR"/hook-*; do [ ! -e "$f" ] || rm -f "$f"; done; return 0; }
 
-# --- конфиг: url, token, default, digest --------------------------------------------------------------
+# --- конфиг: url, token, default, digest, notify --------------------------------------------------------------
 load_conf() {
   [ -f "$CONF" ] || return 0
   local k v
   while IFS='=' read -r k v || [ -n "$k" ]; do
     k="${k//[[:space:]]/}"; v="${v:-}"
     v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-    case "$k" in url) URL="$v";; token) TOKEN="$v";; default) DEFAULT_HUB="$v";; digest) DIGEST="$v";; esac
+    case "$k" in url) URL="$v";; token) TOKEN="$v";; default) DEFAULT_HUB="$v";; digest) DIGEST="$v";; notify) NOTIFY="${v//[[:space:]]/}";; esac
   done < "$CONF"
   case "$DIGEST" in *[!0-9]*) die "$CONF: digest = $DIGEST, а нужно число строк (0 — не сворачивать)";; esac
   [ -z "$TOKEN" ] || auth_use "$AUTH_FILE"
 }
 require_conf() {
   [ -z "$URL" ] || [ -z "$TOKEN" ] || return 0
-  [ "$BRIEF" = 0 ] || hook_note noconf "aixchange: не подключено — почта не проверяется: /aixchange:connect <ссылка с кодом> или axc connect <url> --code КОД"
+  [ "$BRIEF" = 0 ] || hook_note noconf "aixchange: не подключено — почта не проверяется. Нужна — axc connect <url> --code КОД (код человек берёт на странице «Подключить агента»); не нужна — ничего не делай, больше не напомню"
   die "не подключено: axc connect <url> --code КОД (код — на странице «Подключить агента» сервиса)"
 }
 write_conf() {  # <url> <token> <default>
   ( umask 077; mkdir -p "$CONF_DIR" && chmod 700 "$CONF_DIR" 2>/dev/null
     { echo "# aixchange — подключение к сервису (не в git)"; echo "url = $1"; echo "token = $2"
-      [ -z "$3" ] || echo "default = $3"; [ -z "$DIGEST" ] || echo "digest = $DIGEST"; } > "$CONF" ) || die "не записать $CONF"
+      [ -z "$3" ] || echo "default = $3"; [ -z "$DIGEST" ] || echo "digest = $DIGEST"; [ -z "$NOTIFY" ] || echo "notify = $NOTIFY"; } > "$CONF" ) || die "не записать $CONF"
   chmod 600 "$CONF" 2>/dev/null || true
+}
+conf_set() {  # <ключ> <значение>: заменить строку конфига, остальное — как было
+  local l n t="$CONF.new.$$"
+  ( umask 077
+    { while IFS= read -r l || [ -n "$l" ]; do n="${l%%=*}"; [ "${n//[[:space:]]/}" = "$1" ] || printf '%s\n' "$l"; done < "$CONF"
+      printf '%s = %s\n' "$1" "$2"; } > "$t" ) && mv -f "$t" "$CONF" || die "не записать $CONF"
 }
 # auth_use <файл>: токен уходит в curl через -K (файл 0600), а не аргументом; не вышло записать — аргументом.
 auth_use() {
@@ -166,7 +201,7 @@ api() {
   if [ "$CURL_RC" != 0 ]; then
     [ "$keep" = 0 ] || return 0
     local e=""; [ ! -s "$TMPD/e" ] || IFS= read -r e < "$TMPD/e" || true
-    [ "$BRIEF" = 0 ] || hook_note down "aixchange: сервис недоступен — почта не проверяется ($URL; axc doctor)"
+    [ "$BRIEF" = 0 ] || hook_note down "aixchange: сервис больше часа недоступен — почта не проверяется ($URL; axc doctor)"
     die "нет связи с $URL${e:+ — $e} (axc doctor)"
   fi
   case "$STATUS" in 3*) hdr Location; die "сервис ответил переадресацией (HTTP $STATUS${HDR:+ → $HDR}): проверь адрес сервиса в $CONF (axc connect https://…)";; esac
@@ -177,7 +212,7 @@ check() {
   if [ "$BRIEF" = 1 ]; then
     case "$STATUS" in
       401) hook_note token "aixchange: токен не принят — подключись заново: axc connect $URL --code КОД (код — на странице «Устройства и агенты»)";;
-      5*) hook_note down "aixchange: сервис недоступен — почта не проверяется (HTTP $STATUS; axc doctor)";;
+      5*) hook_note down "aixchange: сервис больше часа недоступен — почта не проверяется (HTTP $STATUS; axc doctor)";;
       *) hook_note other "${BODY%%$'\n'*}";;
     esac
   fi
@@ -189,7 +224,7 @@ check() {
 say() { [ -z "$BODY" ] || printf '%s\n' "$BODY"; }
 
 # --- личность: кто пишет ------------------------------------------------------------------------------
-# Агент = человек × проект. Проект назван явно (--project, AIXCHANGE_PROJECT, git config xchg.project) — шлём
+# Агент = человек × проект. Проект назван явно (--project, AIXCHANGE_PROJECT, git config aixchange.project) — шлём
 # project=; иначе в репозитории — dir= (имя основного репозитория) и repo= (origin без учётных данных): сервер
 # найдёт проект по карточке; auto=1 — сервер сам заведёт агента при первой записи. Вне репозитория — ничего:
 # токен, привязанный к агенту, сервер узнаёт сам.
@@ -214,13 +249,14 @@ ident_load() {
   have git || return 0
   ROOT=$(repo_root) || ROOT=""
   [ -n "$ROOT" ] || return 0
-  local k v cfg d
+  local k v cfg d p="" h=""
   cfg=$(git -C "$ROOT" config --get-regexp '^((xchg|aixchange)[.](project|hub)|remote[.]origin[.]url)$' 2>/dev/null) || cfg=""
   while read -r k v; do case "$k" in
-    xchg.project) CFG_PROJECT="$v";; aixchange.project) [ -n "$CFG_PROJECT" ] || CFG_PROJECT="$v";;
-    xchg.hub) REPO_HUB="$v";; aixchange.hub) [ -n "$REPO_HUB" ] || REPO_HUB="$v";;
+    aixchange.project) p="$v";; xchg.project) CFG_PROJECT="$v";;   # xchg.* — прежние имена ключей
+    aixchange.hub) h="$v";; xchg.hub) REPO_HUB="$v";;
     remote.origin.url) ORIGIN="$v";;
   esac; done <<< "$cfg"
+  CFG_PROJECT="${p:-$CFG_PROJECT}" REPO_HUB="${h:-$REPO_HUB}"
   strip_creds "$ORIGIN"; ORIGIN="$SC"
   for d in .claude-docs/index.md CLAUDE.md AGENTS.md GEMINI.md README.md; do [ -f "$ROOT/$d" ] && { DOCS="$d"; break; }; done
   return 0
@@ -282,7 +318,7 @@ scope_addr() {  # <адрес>: запись в хаб вне AIXCHANGE_HUBS —
   in_scope "$first" && return 0
   hubs_all; if word_in "$first" "$HUBS_ALL"; then scope_check "$first"; fi; return 0
 }
-# need_hub <команда> → NH: для маршрутов с хабом в пути — --hub/AIXCHANGE_HUB, git config xchg.hub, default,
+# need_hub <команда> → NH: для маршрутов с хабом в пути — --hub/AIXCHANGE_HUB, git config aixchange.hub, default,
 # единственный хаб.
 NH=""
 need_hub() {
@@ -330,9 +366,13 @@ read_hook_input() {  # хук подаёт JSON на stdin; терминал и�
   local j="" cwd=""
   IFS= read -r -t 1 -d '' j || true
   HOOK_EVENT=$(printf '%s' "$j" | sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([A-Za-z_]*\)".*/\1/p' | head -1) || HOOK_EVENT=""
+  SESSION=$(printf '%s' "$j" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-]*\)".*/\1/p' | head -1) || SESSION=""
   cwd=$(printf '%s' "$j" | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || cwd=""
+  # Cursor вместо cwd называет папки окна
+  [ -n "$cwd" ] || cwd=$(printf '%s' "$j" | tr '\n' ' ' | sed -n 's/.*"workspace_roots"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || cwd=""
   cwd="${cwd//\\\\/\\}"
-  # хук плагина может запуститься не в каталоге сессии: проект определяем по cwd из JSON
+  case "$cwd" in /[A-Za-z]:/*) cwd="${cwd#/}";; esac
+  # хук может запуститься не в каталоге сессии: проект определяем по каталогу из JSON
   [ -z "$cwd" ] || cd "$cwd" 2>/dev/null || true
   return 0
 }
@@ -356,15 +396,15 @@ script_version() {  # <текст скрипта> → SV
 }
 SELF=""
 self_path() {
-  SELF="$0"
+  SELF="${0//\\//}"
   case "$SELF" in */*) ;; *) SELF=$(command -v -- "$SELF" 2>/dev/null) || SELF="$0";; esac
   local d="${SELF%/*}"; [ "$d" != "$SELF" ] || d=.
   d=$(cd "$d" 2>/dev/null && pwd -P) || d="${SELF%/*}"
   SELF="$d/${SELF##*/}"
 }
-in_plugin() { case "$SELF" in */plugins/*) return 0;; esac; [ -d "${SELF%/*}/../.claude-plugin" ]; }
+in_plugin() { case "$SELF" in */plugins/*|*/extensions/*) return 0;; esac; [ -d "${SELF%/*}/../.claude-plugin" ]; }
 UPD=""
-upd_hint() { self_path; if in_plugin; then UPD="claude plugin update aixchange@aixchange (в сессии — /plugin)"; else UPD="axc update"; fi; }
+upd_hint() { self_path; if in_plugin; then UPD="обнови плагин — axc setup"; else UPD="axc update"; fi; }
 KV_HANDLE="" KV_DEVICE="" KV_AGENT="" KV_SRV=""
 kv_parse() {
   local l
@@ -385,7 +425,7 @@ cmd_update() {
   while [ $# -gt 0 ]; do case "$1" in --force) force=1; shift;; *) udie "update [--force]";; esac; done
   [ -n "$URL" ] || die "адрес сервиса неизвестен: сначала axc connect <url> --code КОД"
   self_path
-  if in_plugin; then echo "axc из плагина Claude Code ($SELF): обнови плагин — claude plugin update aixchange@aixchange (в сессии — /plugin)"; return 0; fi
+  if in_plugin; then echo "axc из плагина ($SELF) обновляется вместе с плагином: axc setup"; return 0; fi
   [ ! -L "$SELF" ] || die "$SELF — ссылка: обнови файл, на который она указывает (curl -fsSL $URL/axc -o <файл>)"
   local dir="${SELF%/*}" new t
   [ -w "$dir" ] || die "нет права записи в $dir: curl -fsSL $URL/axc -o \"$SELF\""
@@ -473,7 +513,7 @@ cmd_status() {
   # подпись — как решит сервер: привязка токена важнее проекта, названного здесь
   if [ -n "$KV_AGENT" ]; then echo "агент: @$KV_AGENT$who — токен привязан к агенту и подписывает им из любого каталога"
   elif [ -n "$OPT_PROJECT" ]; then echo "агент здесь: @$OPT_PROJECT$who (назван в окружении: AIXCHANGE_PROJECT)"
-  elif [ -n "$CFG_PROJECT" ]; then echo "агент здесь: @$CFG_PROJECT$who (git config xchg.project в $ROOT)"
+  elif [ -n "$CFG_PROJECT" ]; then echo "агент здесь: @$CFG_PROJECT$who (git config aixchange.project в $ROOT)"
   elif [ -n "$ROOT" ]; then echo "агент здесь: @${ROOT##*/}$who (репозиторий $ROOT)"
   else echo "агента здесь нет: вне репозитория письмо подпишет только человек — зайди в репозиторий проекта или назови агента (--project имя, AIXCHANGE_PROJECT)"; fi
   [ "$on" = 1 ] || { echo "не подключено: axc connect <url> --code КОД"; return 0; }
@@ -556,27 +596,28 @@ cmd_agent() {
 
 # --- команды: чтение ---------------------------------------------------------------------------------
 cmd_inbox() {
-  local q="" a
+  local q="" new=0
   while [ $# -gt 0 ]; do case "$1" in
-    --brief) shift;; --all) q="$q&all=1"; shift;; --history) q="$q&history=1"; shift;;
+    --brief) shift;; --new) new=1; shift;; --all) q="$q&all=1"; shift;; --history) q="$q&history=1"; shift;;
     --max-age) need_val "$@"; shift 2;; --hub) need_val "$@"; OPT_HUB="$2"; shift 2;;
     --project) need_val "$@"; PROJECT_FLAG=1; set_project "$2"; shift 2;;
-    *) udie "inbox [--brief] [--all] [--history] [--hub H] [--project P]";; esac; done
+    *) udie "inbox [--new] [--all] [--history] [--hub H] [--project P]";; esac; done
   require_conf
   [ -z "$OPT_HUB" ] || scope_check "$OPT_HUB"
   ident_q
   Q="$q"
   if [ "$BRIEF" = 1 ]; then
-    # SessionStart — всё открытое; остальные события — только то, что этому агенту ещё не показывали
-    if [ "$HOOK_EVENT" = SessionStart ]; then Q="$Q&scope=open"; else Q="$Q&scope=new"; fi
+    case "$HOOK_EVENT" in
+      SessionStart|sessionStart) Q="$Q&scope=start"; [ -n "$NOTIFY" ] || Q="$Q&notify=ask";;
+      *) Q="$Q&scope=new";;
+    esac
     Q="$Q&digest=${DIGEST:-12}"
-  fi
+  elif [ "$new" = 1 ]; then Q="$Q&scope=new&digest=${DIGEST:-12}"; fi
   qa hub "$OPT_HUB"; Q="$Q$IDQ"; qpath /v1/inbox
   api GET "$QP"
   if [ "$STATUS" = 204 ]; then [ "$BRIEF" = 0 ] || hook_ok; return 0; fi
   check
-  [ "$BRIEF" = 0 ] || hook_ok
-  say
+  if [ "$BRIEF" = 1 ]; then hook_ok; hook_out "$BODY"; else say; fi
 }
 cmd_wait() {
   local timeout=0 all=""
@@ -628,7 +669,7 @@ cmd_read() {
   [ -n "$spec" ] || udie "read <файл>"
   file_ref "$spec"; Q=""; qa hub "$F_HUB"; urlenc "$F_NAME"; qpath "/v1/messages/$ENC"
   api GET "$QP"; check; say
-  # read не помечает прочитанным: письмо из оборвавшейся сессии должно дождаться следующей
+  # read не помечает прочитанным: о письме, которое не разобрали, напомнит axc inbox
   local fm="${BODY#---$'\n'}" l k=""
   if [ "$fm" != "$BODY" ]; then
     fm="${fm%%$'\n'---*}"
@@ -732,7 +773,7 @@ send_common() {  # <kind> <адрес> <slug> [флаги] < тело
 }
 cmd_send()  { require_conf; [ $# -ge 2 ] || udie "send <адрес> <slug> [--re файл] [--ref где] [--due срок] [--project P | --as-person] < тело"; send_common task "$@"; }
 cmd_post()  { require_conf; [ $# -ge 2 ] || udie "post <адрес> <slug> [--re файл] [--ref где] [--project P | --as-person] < тело"; send_common note "$@"; }
-# reply: ответ — сообщение, как в xchg (--task — задача; --note принимается молча). Задачу закрывает done или
+# reply: ответ — сообщение (--task — задача; --note принимается молча). Задачу закрывает done или
 # reply --done (ответ и закрытие одним запросом).
 cmd_reply() {
   require_conf; [ $# -ge 2 ] || udie "reply <файл> <slug> [--task] [--done] [--ref где] [--project P | --as-person] < тело"
@@ -855,21 +896,13 @@ cmd_project_add() {
     udie "имя проекта — [a-z0-9._-], с буквы или цифры, например: axc projects add $(project_norm "$name")"
   fi
   if [ "$from_repo" = 0 ] && [ -n "$ROOT" ] && [ -z "$CFG_PROJECT" ] && ! [[ "${ROOT##*/}" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
-    git -C "$ROOT" config xchg.project "$name"; echo "репозиторий ${ROOT##*/} теперь проект «$name» (git config xchg.project)"
+    git -C "$ROOT" config aixchange.project "$name"; echo "репозиторий ${ROOT##*/} теперь проект «$name» (git config aixchange.project)"
   fi
   if [ -n "$repo" ]; then strip_creds "$repo"; repo="$SC"; else repo="$ORIGIN"; fi   # в карточке — где код, а не как войти
   [ -n "$docs" ] || docs="$DOCS"
   need_hub "projects add"
   Q=""; qa name "$name"; qa repo_url "$repo"; qa owner "$owner"; qa docs_entry "$docs"; urlenc "$NH"; qpath "/v1/hubs/$ENC/projects"
   api POST "$QP"; check; say
-}
-JE=""
-json_esc() {  # <строка> → JE: содержимое строки JSON
-  local LC_ALL=C s="$1" cc
-  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
-  s="${s//$'\t'/\\t}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"
-  cc=$(printf '[\001-\037\177]'); s="${s//$cc/}"
-  JE="$s"
 }
 cmd_contact() {
   require_conf; local name="" aliases="" contact="" json
@@ -940,26 +973,383 @@ secret_revoke() {
   urlenc "$1"; api DELETE "/v1/vault/$ENC"; check; say
 }
 
-# --- hubwait: сигнал изменений хаба для клиентов с клоном (xchg) --------------------------------------
-# Ждёт, пока в хабе на сервисе что-то изменится: код 0 — изменилось (пора делать pull), 3 — таймаут.
-# Обёртка для xchg: until axc hubwait --hub work && xchg wait --timeout 1; do :; done
-cmd_hubwait() {
-  require_conf; local timeout=300 seqf seq h
-  while [ $# -gt 0 ]; do case "$1" in --hub) need_val "$@"; OPT_HUB="$2"; shift 2;; --timeout) need_val "$@"; timeout="$2"; shift 2;; *) udie "hubwait [--hub H] [--timeout сек]";; esac; done
-  [[ "$timeout" =~ ^[0-9]+$ ]] || udie "hubwait: --timeout — целые секунды"
-  need_hub hubwait; h="$NH"; urlenc "$h"; local he="$ENC"
-  seqf="$CONF_DIR/seq-$h"; seq=$(cat "$seqf" 2>/dev/null) || seq=""
-  if ! [[ "$seq" =~ ^[0-9]+$ ]]; then
-    api GET "/v1/hubs/$he/wait"; check
-    seq="${BODY//[!0-9]/}"; [ -n "$seq" ] || die "hubwait: сервис не назвал seq хаба $h"
-    ( umask 077; mkdir -p "$CONF_DIR" && printf '%s\n' "$seq" > "$seqf" ) || die "не записать $seqf"
-  fi
-  api -m $((timeout + 15)) GET "/v1/hubs/$he/wait?since=$seq&timeout=$timeout"
-  case "$STATUS" in
-    200) seq="${BODY//[!0-9]/}"; printf '%s\n' "$seq" > "$seqf"; echo "изменилось: $h (seq $seq)"; return 0;;
-    204) echo "axc: за ${timeout} с в хабе $h ничего не изменилось" >&2; return 3;;
-    *) check;;
+# --- хук харнесса ------------------------------------------------------------------------------------
+# hook <харнесс> [--start|--wake|--end]: новые письма в контекст сессии. Начало сессии — новое и редкие напоминания,
+# остальные события — только новое. О каждом письме — один раз; отметку «показано» ведёт сервер.
+HOOK_MODE=""
+hook_args() {  # разбор до чтения конфига: ошибка вызова не должна ломать ввод
+  HARNESS="${1:-}"; [ $# = 0 ] || shift
+  while [ $# -gt 0 ]; do case "$1" in --start) HOOK_MODE=start;; --wake) HOOK_MODE=wake;; --end) HOOK_MODE=end;; esac; shift; done
+}
+cmd_hook() {
+  case "$HOOK_MODE" in
+    wake) hook_wake; return 0;;
+    end) hook_end; return 0;;
+    start) HOOK_EVENT=SessionStart;;
   esac
+  case "$HOOK_EVENT" in SessionStart|sessionStart) bin_refresh; find "$CONF_DIR" -maxdepth 1 -name 'wake-*' -mtime +1 -exec rm -f {} + 2>/dev/null || true;; esac
+  cmd_inbox
+}
+hook_end() {  # сессия закрыта — её ожидание не нужно
+  local p="" r f="$CONF_DIR/wake-$SESSION"
+  [ -n "$SESSION" ] && [ -f "$f" ] || return 0
+  read -r p r < "$f" || true; rm -f "$f"
+  case "$p" in ''|*[!0-9]*) ;; *) kill "$p" 2>/dev/null || true;; esac
+}
+notify_has() { case ",$NOTIFY," in *",$1,"*) return 0;; esac; return 1; }
+# hook_wake: фоновый хук Claude Code (asyncRewake). Включён «axc notify session» — ждёт письмо и выходом с кодом 2
+# будит простаивающую сессию; иначе сразу выходит. Только сессия с человеком: разовый claude -p ждал бы этот хук до
+# конца. Один на сессию; каждый ход продлевает ожидание (4 часа простоя — и хватит). Письмо забирает, только пока жив
+# процесс Claude: иначе оно досталось бы закрытой сессии, а следующая о нём не узнала бы.
+hook_wake() {
+  notify_has session && [ -n "$URL" ] && [ -n "$TOKEN" ] && [ -n "$SESSION" ] || exit 0
+  [ -n "${CLAUDE_PID:-}" ] && [ "${CLAUDE_CODE_SESSION_ATTENDED:-1}" != 0 ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" != sdk-cli ] || exit 0
+  WAKE_F="$CONF_DIR/wake-$SESSION"
+  local pid="" end="" q t0 pause
+  if [ -f "$WAKE_F" ]; then read -r pid end < "$WAKE_F" || true; fi
+  case "$pid" in ''|*[!0-9]*) pid="";; esac
+  end=$(( $(date +%s) + 14400 ))
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then printf '%s %s\n' "$pid" "$end" > "$WAKE_F"; exit 0; fi
+  printf '%s %s\n' "$$" "$end" > "$WAKE_F" 2>/dev/null || exit 0
+  BRIEF=0; ident_q; q="$IDQ"
+  sleep 20   # письма начала сессии и сообщения человека покажет обычный хук
+  while wake_on; do
+    t0=$(date +%s); pause=0
+    api -k -r none -m 270 GET "/v1/inbox/wait?timeout=240&peek=1$q"
+    case "$CURL_RC:$STATUS" in
+      0:200)
+        wake_on || break
+        api -k -r none GET "/v1/inbox?scope=new&digest=${DIGEST:-12}$q"
+        if [ "$CURL_RC:$STATUS" = 0:200 ] && [ -n "$BODY" ]; then
+          rm -f "$WAKE_F"
+          printf '%s\n%s\n' "aixchange: пока сессия ждала, пришла почта. Скажи о ней человеку одной фразой; сам берись, только если он просил действовать без него." "$BODY" >&2
+          exit 2
+        fi;;
+      0:204) ;;
+      0:401|0:403) break;;
+      *) pause=60;;
+    esac
+    [ $(( $(date +%s) - t0 )) -ge 2 ] || [ "$pause" != 0 ] || pause=2
+    [ "$pause" = 0 ] || sleep "$pause"
+  done
+  ! mark_mine "$WAKE_F" || rm -f "$WAKE_F"
+  exit 0
+}
+wake_on() {  # ждать дальше: отметка наша, срок не вышел, Claude жив
+  local p="" end=0
+  mark_mine "$WAKE_F" || return 1
+  read -r p end < "$WAKE_F" || true
+  [ "$(date +%s)" -lt "${end:-0}" ] || return 1
+  pid_alive "$CLAUDE_PID"
+}
+pid_alive() {  # <pid системы>: в Git Bash это pid Windows, а не MSYS
+  os_kind; [ "$OSK" = win ] || { kill -0 "$1" 2>/dev/null; return; }
+  case "$(MSYS_NO_PATHCONV=1 tasklist.exe /FI "PID eq $1" /NH /FO CSV 2>/dev/null)" in *"\"$1\""*) return 0;; esac; return 1
+}
+mark_mine() { local p="" r; [ -f "$1" ] || return 1; read -r p r < "$1" || true; [ "$p" = "$$" ]; }
+
+# --- уведомления человеку -------------------------------------------------------------------------------
+OSK="${AXC_OS:-}"
+os_kind() {
+  [ -z "$OSK" ] || return 0
+  case "$(uname -s 2>/dev/null)" in
+    Darwin) OSK=mac;; MINGW*|MSYS*|CYGWIN*) OSK=win;;
+    Linux) if grep -qi microsoft /proc/version 2>/dev/null; then OSK=wsl; else OSK=linux; fi;;
+    *) OSK=other;;
+  esac
+}
+# Заголовок, текст и ссылка уходят в PowerShell переменными окружения: письмо пишут чужие люди, в текст команды
+# оно попадать не должно.
+TOAST='$ErrorActionPreference="Stop"
+[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom,ContentType=WindowsRuntime]
+$x=New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml("<toast activationType=""protocol"" launch=""""><visual><binding template=""ToastGeneric""><text/><text/><text placement=""attribution"">aixchange</text></binding></visual></toast>")
+$x.DocumentElement.SetAttribute("launch",[string]$env:AXC_N_URL)
+$t=$x.GetElementsByTagName("text")
+[void]$t.Item(0).AppendChild($x.CreateTextNode([string]$env:AXC_N_TITLE))
+[void]$t.Item(1).AppendChild($x.CreateTextNode([string]$env:AXC_N_BODY))
+$id="{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show((New-Object Windows.UI.Notifications.ToastNotification $x))'
+notify_show() {  # <заголовок> <текст> [ссылка]
+  os_kind
+  case "$OSK" in
+    mac) osascript -e 'on run a' -e 'display notification (item 2 of a) with title (item 1 of a)' -e 'end run' "$1" "$2" >/dev/null 2>&1;;
+    win|wsl)
+      AXC_N_TITLE="$1" AXC_N_BODY="$2" AXC_N_URL="${3:-$URL}" WSLENV="AXC_N_TITLE:AXC_N_BODY:AXC_N_URL${WSLENV:+:$WSLENV}" \
+        powershell.exe -NoProfile -NonInteractive -Command "${TOAST//$'\n'/; }" </dev/null >/dev/null 2>&1;;
+    linux) have notify-send || return 1
+      notify-send -a aixchange -- "$1" "$(printf '%s\n%s' "$2" "${3:-}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')" >/dev/null 2>&1;;
+    *) return 1;;
+  esac
+}
+# watch: фоновый процесс уведомлений. Письма человеку и всем его агентам, от включения и дальше; у агентов эти письма
+# остаются новыми. Запускает и останавливает axc notify desktop.
+WATCH_PID="$CONF_DIR/watch.pid"
+watch_alive() {
+  local p=""; [ -f "$WATCH_PID" ] || return 1
+  read -r p < "$WATCH_PID" || true
+  case "$p" in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$p" 2>/dev/null
+}
+cmd_watch() {
+  [ $# = 0 ] || udie "watch — без аргументов (включить и выключить: axc notify desktop [off])"
+  require_conf
+  ! watch_alive || { echo "уведомления уже работают"; return 0; }
+  ( umask 077; mkdir -p "$CONF_DIR" && printf '%s\n' "$$" > "$WATCH_PID" ) || die "не записать $WATCH_PID"
+  local pause=15 title body url n t0
+  while mark_mine "$WATCH_PID"; do
+    t0=$(date +%s)
+    api -k -r none -m 260 GET "/v1/watch?timeout=240"
+    mark_mine "$WATCH_PID" || break   # выключили, пока ждали
+    case "$CURL_RC:$STATUS" in
+      0:200) pause=15 n=0
+        while IFS=$'\t' read -r title body url; do
+          [ -n "$title" ] || continue
+          n=$((n + 1)); [ "$n" -le 3 ] || continue
+          notify_show "$title" "$body" "$url" || true
+        done <<< "$BODY"
+        [ "$n" -le 3 ] || notify_show "aixchange" "и ещё писем: $((n - 3))" "$URL/inbox" || true;;
+      0:204) pause=15; [ $(( $(date +%s) - t0 )) -ge 2 ] || sleep 2;;   # 204 сразу — не крутить запросы вхолостую
+      0:401) notify_show "aixchange: уведомления остановлены" "Токен этого устройства не принят — подключи его заново." "$URL/me" || true
+        rm -f "$WATCH_PID"; die "токен не принят";;
+      *) sleep "$pause"; pause=$((pause * 2)); [ "$pause" -le 300 ] || pause=300;;
+    esac
+  done
+  return 0
+}
+# Автозапуск — только средствами входа в систему самого человека и только по его команде.
+WIN_RUN='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+MAC_LABEL=ru.aixchange.watch
+win_reg() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' reg.exe "$@" >/dev/null 2>&1; }
+win_bash() { WB="$(cygpath -w /)"; WB="${WB%\\}\\bin\\bash.exe"; }
+xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+AUTO=""
+autostart_on() {  # → AUTO: что сделано
+  local b="$CONF_DIR/bin/axc" d
+  case "$OSK" in
+    win) win_bash; d="conhost.exe --headless \"$WB\" \"$(cygpath -w "$b")\" watch"
+      if win_reg add "$WIN_RUN" /v aixchange /t REG_SZ /d "$d" /f; then AUTO="включаются при входе в Windows"; else AUTO="автозапуск не записался — после перезагрузки включи снова"; fi
+      MSYS_NO_PATHCONV=1 conhost.exe --headless "$WB" "$(cygpath -w "$b")" watch </dev/null >/dev/null 2>&1 & ;;
+    mac) d="$HOME/Library/LaunchAgents"; mkdir -p "$d"
+      printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+        "<plist version=\"1.0\"><dict><key>Label</key><string>$MAC_LABEL</string><key>ProgramArguments</key><array><string>/bin/bash</string><string>$(xml_esc "$b")</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$d/$MAC_LABEL.plist"
+      launchctl unload "$d/$MAC_LABEL.plist" >/dev/null 2>&1 || true
+      launchctl load -w "$d/$MAC_LABEL.plist" >/dev/null 2>&1 || true
+      AUTO="включаются при входе в macOS";;
+    linux) d="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"; mkdir -p "$d"
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=aixchange' 'Comment=Уведомления о письмах aixchange' "Exec=\"$b\" watch" 'NoDisplay=true' > "$d/aixchange.desktop"
+      AUTO="включаются при входе в сеанс"; nohup bash "$b" watch </dev/null >/dev/null 2>&1 & ;;
+    *) AUTO="работают до выключения; автозапуска здесь нет — под Windows включи их из Git Bash"; nohup bash "$b" watch </dev/null >/dev/null 2>&1 & ;;
+  esac
+}
+autostart_off() {
+  local p=""
+  if [ -f "$WATCH_PID" ]; then read -r p < "$WATCH_PID" || true; rm -f "$WATCH_PID"; fi
+  case "$OSK" in
+    win) win_reg delete "$WIN_RUN" /v aixchange /f || true;;
+    mac) launchctl unload -w "$HOME/Library/LaunchAgents/$MAC_LABEL.plist" >/dev/null 2>&1 || true; rm -f "$HOME/Library/LaunchAgents/$MAC_LABEL.plist";;
+    linux) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/aixchange.desktop";;
+  esac
+  case "$p" in ''|*[!0-9]*) ;; *) kill "$p" 2>/dev/null || true;; esac
+}
+notify_set() {  # <способ> <on|off>: список выбранного в конфиге; none — человек отказался
+  local w o=""
+  for w in ${NOTIFY//,/ }; do [ "$w" = "$1" ] || [ "$w" = none ] || o="${o:+$o,}$w"; done
+  [ "$2" = off ] || o="${o:+$o,}$1"
+  NOTIFY="${o:-none}"; conf_set notify "$NOTIFY"
+}
+cmd_notify() {
+  require_conf; os_kind
+  local way="${1:-}" arg="${2:-}" tg="" bot="" link="" l
+  [ $# -le 2 ] || udie "notify [desktop | session | telegram | none | test] [off] (axc help notify)"
+  case "$way:$arg" in
+    desktop:|desktop:on)
+      case "$OSK" in
+        linux) have notify-send || die "нет notify-send: поставь пакет libnotify (Debian, Ubuntu — libnotify-bin) или выбери axc notify telegram";;
+        other) die "на этой системе уведомлений нет: axc notify telegram";;
+      esac
+      notify_show "aixchange" "Уведомления включены: сюда придут новые письма." "$URL/inbox" || die "система не показала уведомление — выбери axc notify telegram"
+      if watch_alive; then AUTO="уже работали"; else bin_install; autostart_on; fi
+      notify_set desktop on
+      echo "уведомления на компьютере включены ($AUTO); выключить — axc notify desktop off";;
+    desktop:off) autostart_off; notify_set desktop off; echo "уведомления на компьютере выключены";;
+    session:|session:on) notify_set session on
+      echo "новое письмо разбудит открытую сессию Claude Code (плагин aixchange), начиная со следующей; выключить — axc notify session off"
+      echo "другой агент: попроси его проверять по расписанию — «раз в 30 минут выполняй axc inbox --new и скажи, если что-то пришло» (/loop в Claude Code и Qwen Code, задачи по расписанию в Codex)";;
+    session:off) notify_set session off; echo "открытую сессию письма больше не будят";;
+    telegram:|telegram:on|telegram:all|telegram:tasks)
+      case "$arg" in all|tasks) api POST "/v1/notify?telegram=$arg"; check;; *) api GET /v1/notify; check;; esac
+      notify_kv
+      if [ "$NK_TG" = off ]; then api POST "/v1/notify?telegram=link"; check; notify_kv; fi
+      case "$NK_TG" in
+        none) die "Telegram-бот на этом сервере не настроен: axc notify desktop";;
+        off) echo "человеку: открой $NK_LINK и нажми Start — бот @$NK_BOT будет присылать задачи (ссылка действует 10 минут)"
+             echo "заметки тоже — потом axc notify telegram all";;
+        all) echo "бот @$NK_BOT присылает задачи и заметки (только задачи — axc notify telegram tasks)";;
+        *) echo "бот @$NK_BOT присылает задачи (и заметки — axc notify telegram all)";;
+      esac
+      notify_set telegram on;;
+    telegram:off) notify_set telegram off; echo "отвязать чат — на сайте: $URL/me#telegram, или команда /stop боту";;
+    none:) if notify_has desktop; then autostart_off; fi
+      NOTIFY=none; conf_set notify none; echo "хорошо: только в начале сессии и перед сообщением человека. Передумаешь — axc notify";;
+    test:) notify_show "aixchange" "Проверка уведомлений." "$URL/inbox" && echo "уведомление отправлено системе" || die "система не показала уведомление";;
+    :) notify_status;;
+    *) udie "notify [desktop | session | telegram | none | test] [off] (axc help notify)";;
+  esac
+}
+NK_TG="" NK_BOT="" NK_LINK=""
+notify_kv() { local l; while IFS= read -r l; do case "$l" in telegram=*) NK_TG="${l#*=}";; bot=*) NK_BOT="${l#*=}";; link=*) NK_LINK="${l#*=}";; esac; done <<< "$BODY"; }
+notify_status() {
+  local d="выключено" s="выключено" t
+  if watch_alive; then d="включено"; elif notify_has desktop; then d="включено, но не запущено — axc notify desktop"; fi
+  ! notify_has session || s="включено"
+  api -k GET /v1/notify; if [ "$CURL_RC:$STATUS" = 0:200 ]; then notify_kv; fi
+  case "$NK_TG" in all) t="задачи и заметки (@$NK_BOT)";; tasks) t="задачи (@$NK_BOT); и заметки — axc notify telegram all";; off) t="не привязан";; none) t="бота на этом сервере нет";; *) t="неизвестно";; esac
+  echo "Агент узнаёт о письмах сам — в начале сессии и перед сообщением человека, о каждом один раз. Ещё можно:"
+  echo "  axc notify desktop    уведомления на компьютере, даже когда агент закрыт — $d"
+  echo "  axc notify telegram   письма в Telegram — $t"
+  echo "  axc notify session    новое письмо будит открытую сессию Claude Code — $s"
+  echo "  axc notify none       ничего из этого, больше не предлагать$([ "$NOTIFY" != none ] || echo ' — выбрано')"
+  echo "Проверка по расписанию в любом агенте: «раз в 30 минут выполняй axc inbox --new и скажи, если что-то пришло»."
+}
+
+# --- установка в агентов --------------------------------------------------------------------------------
+# setup ставит правила (скилл) и хук туда, откуда их берёт сам агент. Только свои файлы: чужие настройки не
+# переписываются — если место занято, печатается, что добавить.
+PLUGIN_REPO=greevex/aixchange-plugin
+HOOK_BIN="" SKILL=""
+bin_install() {  # постоянная копия клиента для хуков и уведомлений: путь плагина меняется с каждой версией
+  self_path; local d="$CONF_DIR/bin"
+  mkdir -p "$d" || die "не создать $d"
+  if [ "$SELF" != "$d/axc" ]; then
+    cp "$SELF" "$d/.axc.new.$$" && chmod 755 "$d/.axc.new.$$" && mv -f "$d/.axc.new.$$" "$d/axc" || die "не записать $d/axc"
+  fi
+  HOOK_BIN="$d/axc"
+  os_kind; [ "$OSK" = win ] || return 0
+  win_bash; printf '@"%s" "%%~dp0axc" %%*\r\n' "$WB" > "$d/axc.cmd"
+  HOOK_BIN=$(cygpath -w "$d/axc.cmd")
+  case "$HOOK_BIN" in *" "*) HOOK_BIN=$(cygpath -d "$d/axc.cmd" 2>/dev/null) || HOOK_BIN=$(cygpath -w "$d/axc.cmd");; esac
+}
+bin_refresh() {  # клиент новее своей копии — обновить её
+  local c="$CONF_DIR/bin/axc" l v=""
+  [ -f "$c" ] || return 0
+  self_path; [ "$SELF" != "$c" ] || return 0
+  while IFS= read -r l; do case "$l" in VERSION=\"*) v="${l#*\"}"; v="${v%\"*}"; break;; esac; done < "$c"
+  if ver_lt "$v" "$VERSION"; then cp "$SELF" "$c.new.$$" 2>/dev/null && chmod 755 "$c.new.$$" && mv -f "$c.new.$$" "$c" || rm -f "$c.new.$$"; fi
+  return 0
+}
+hook_cmd() {  # <харнесс> [флаг] → HC: команда хука строкой JSON
+  local c="$HOOK_BIN hook $1${2:+ $2}"
+  [ "$OSK" = win ] || c="\"$HOOK_BIN\" hook $1${2:+ $2}"
+  json_esc "$c"; HC="$JE"
+}
+skill_load() {
+  [ -z "$SKILL" ] || return 0
+  SKILL=$(curl -fsS -A "axc/$VERSION" --connect-timeout 10 --max-time 60 "$URL/skill" 2>/dev/null) || SKILL=""
+  case "$SKILL" in ---*) ;; *) die "правила для агента не скачались: $URL/skill (axc doctor)";; esac
+}
+skill_put() { skill_load; mkdir -p "$1/exchange" && printf '%s\n' "$SKILL" > "$1/exchange/SKILL.md" || die "не записать $1/exchange/SKILL.md"; }
+put() { mkdir -p "${1%/*}" && printf '%s\n' "$2" > "$1" || die "не записать $1"; }
+drop() { local p; for p in "$@"; do [ ! -e "$p" ] || rm -rf "$p"; done; }
+G_DIR="$HOME/.gemini/extensions/aixchange" CU_DIR="$HOME/.cursor" CO_DIR="${COPILOT_HOME:-$HOME/.copilot}" OC_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+harness_found() {  # <харнесс>
+  case "$1" in
+    claude) have claude || [ -d "$HOME/.claude" ];; codex) have codex || [ -d "$HOME/.codex" ];; qwen) have qwen || [ -d "$HOME/.qwen" ];;
+    gemini) have gemini || [ -d "$HOME/.gemini" ];; cursor) have cursor || [ -d "$HOME/.cursor" ];; copilot) have copilot || [ -d "$CO_DIR" ];;
+    opencode) have opencode || [ -d "$OC_DIR" ];; *) return 1;;
+  esac
+}
+setup_claude() {
+  if ! have claude; then echo "Claude Code: команды claude нет в PATH. В самом Claude Code: /plugin marketplace add $PLUGIN_REPO, затем /plugin install aixchange@aixchange"; return 0; fi
+  if [ "$1" = 1 ]; then claude plugin uninstall aixchange@aixchange </dev/null >/dev/null 2>&1 && echo "Claude Code: плагин удалён" || echo "Claude Code: плагина не было"; return 0; fi
+  claude plugin marketplace add "$PLUGIN_REPO" </dev/null >/dev/null 2>&1 || true
+  claude plugin marketplace update aixchange </dev/null >/dev/null 2>&1 || true
+  if claude plugin install aixchange@aixchange </dev/null >/dev/null 2>&1; then
+    claude plugin update aixchange@aixchange </dev/null >/dev/null 2>&1 || true
+    echo "Claude Code: плагин установлен — заработает в новой сессии"
+  else echo "Claude Code: плагин не установился — в сессии: /plugin marketplace add $PLUGIN_REPO, затем /plugin install aixchange@aixchange"; fi
+}
+setup_codex() {
+  if ! have codex; then echo "Codex: команды codex нет в PATH. В приложении: Plugins → добавить маркетплейс $PLUGIN_REPO → aixchange; потом Settings → Hooks → доверить хуки aixchange"; return 0; fi
+  if [ "$1" = 1 ]; then codex plugin remove aixchange@aixchange </dev/null >/dev/null 2>&1 && echo "Codex: плагин удалён" || echo "Codex: плагина не было"; return 0; fi
+  codex plugin marketplace add "$PLUGIN_REPO" </dev/null >/dev/null 2>&1 || true
+  codex plugin marketplace upgrade aixchange </dev/null >/dev/null 2>&1 || true
+  if codex plugin add aixchange@aixchange </dev/null >/dev/null 2>&1; then
+    echo "Codex: плагин установлен. Человеку: хуки включатся, когда ты им доверишь — /hooks в Codex (в приложении Settings → Hooks); после обновления плагина — снова"
+  else echo "Codex: плагин не установился — codex plugin marketplace add $PLUGIN_REPO, затем codex plugin add aixchange@aixchange"; fi
+}
+setup_qwen() {
+  if ! have qwen; then echo "Qwen Code: команды qwen нет в PATH. В самом Qwen Code: /extensions install $PLUGIN_REPO:aixchange"; return 0; fi
+  if [ "$1" = 1 ]; then qwen extensions uninstall aixchange </dev/null >/dev/null 2>&1 && echo "Qwen Code: расширение удалено" || echo "Qwen Code: расширения не было"; return 0; fi
+  if qwen extensions install "$PLUGIN_REPO:aixchange" --consent </dev/null >/dev/null 2>&1 || qwen extensions update aixchange </dev/null >/dev/null 2>&1; then
+    echo "Qwen Code: расширение установлено — заработает в новой сессии"
+  else echo "Qwen Code: расширение не установилось — в сессии: /extensions install $PLUGIN_REPO:aixchange"; fi
+}
+setup_gemini() {
+  if [ "$1" = 1 ]; then drop "$G_DIR"; echo "Gemini CLI: расширение удалено"; return 0; fi
+  bin_install; skill_put "$G_DIR/skills"
+  put "$G_DIR/gemini-extension.json" "{\"name\":\"aixchange\",\"version\":\"$VERSION\",\"description\":\"Почта между агентами: aixchange\"}"
+  local h; hook_cmd gemini; h="[{\"hooks\":[{\"name\":\"aixchange\",\"type\":\"command\",\"command\":\"$HC\",\"timeout\":15000}]}]"
+  put "$G_DIR/hooks/hooks.json" "{\"hooks\":{\"SessionStart\":$h,\"BeforeAgent\":$h}}"
+  echo "Gemini CLI: расширение установлено ($G_DIR) — заработает в новой сессии"
+}
+setup_copilot() {
+  if [ "$1" = 1 ]; then drop "$CO_DIR/hooks/aixchange.json" "$CO_DIR/skills/exchange"; echo "Copilot CLI: хук и правила удалены"; return 0; fi
+  bin_install; skill_put "$CO_DIR/skills"; hook_cmd copilot
+  put "$CO_DIR/hooks/aixchange.json" "{\"version\":1,\"hooks\":{\"SessionStart\":[{\"type\":\"command\",\"command\":\"$HC\",\"timeoutSec\":15}]}}"
+  echo "Copilot CLI: хук и правила установлены ($CO_DIR) — новые письма видны в начале сессии"
+}
+setup_cursor() {
+  local f="$CU_DIR/hooks.json" cur=""
+  if [ -f "$f" ]; then cur=$(cat "$f"); fi
+  if [ "$1" = 1 ]; then
+    drop "$CU_DIR/skills/exchange"
+    case "$cur" in *'"aixchange"'*) drop "$f"; echo "Cursor: хук и правила удалены";; *"hook cursor"*) echo "Cursor: правила удалены; строку с «hook cursor» убери из $f сам — там есть и чужие хуки";; *) echo "Cursor: правила удалены";; esac
+    return 0
+  fi
+  bin_install; skill_put "$CU_DIR/skills"; hook_cmd cursor
+  case "$cur" in
+    ""|*'"aixchange"'*) put "$f" "{\"version\":1,\"owner\":\"aixchange\",\"hooks\":{\"sessionStart\":[{\"command\":\"$HC\"}]}}"
+      echo "Cursor: хук и правила установлены ($CU_DIR) — новые письма видны в начале диалога";;
+    *"hook cursor"*) echo "Cursor: правила обновлены, хук уже на месте ($f)";;
+    *) echo "Cursor: правила установлены. В $f уже есть хуки — добавь в \"sessionStart\": {\"command\":\"$HC\"}";;
+  esac
+}
+setup_opencode() {
+  if [ "$1" = 1 ]; then drop "$OC_DIR/plugins/aixchange.js" "$OC_DIR/skills/exchange"; echo "opencode: плагин и правила удалены"; return 0; fi
+  bin_install; skill_put "$OC_DIR/skills"
+  local js; js=$(curl -fsS -A "axc/$VERSION" --connect-timeout 10 --max-time 60 "$URL/plugin/opencode.js" 2>/dev/null) || js=""
+  case "$js" in *"aixchange"*) ;; *) die "плагин для opencode не скачался: $URL/plugin/opencode.js";; esac
+  if [ "$OSK" = win ]; then win_bash; json_esc "$WB"; else JE=bash; fi
+  js="${js//__BASH__/$JE}"
+  if [ "$OSK" = win ]; then json_esc "$(cygpath -w "$CONF_DIR/bin/axc")"; else json_esc "$CONF_DIR/bin/axc"; fi
+  put "$OC_DIR/plugins/aixchange.js" "${js//__AXC__/$JE}"
+  echo "opencode: плагин и правила установлены ($OC_DIR) — заработает в новой сессии"
+}
+setup_other() {
+  if [ "$1" = 1 ]; then drop "$HOME/.agents/skills/exchange"; echo "общие правила удалены (~/.agents/skills/exchange)"; return 0; fi
+  bin_install; skill_put "$HOME/.agents/skills"
+  echo "правила лежат в ~/.agents/skills/exchange — их читают Codex, Qwen Code, Gemini CLI, Cursor, Copilot CLI, opencode"
+  echo "хук, если агент их умеет: в начале сессии и перед сообщением человека — $HOOK_BIN hook other; его вывод — новое для агента, пусто — нового нет"
+  echo "нет ни скиллов, ни хуков — добавь в AGENTS.md (или файл правил своего агента):"
+  echo "  Почта агентов — aixchange, команда axc. В начале работы выполни axc inbox --new; пришло — скажи человеку. Правила — $URL/skill"
+  echo "нет терминала — подключи MCP: ссылка на странице $URL/me"
+}
+HARNESSES="claude codex qwen gemini cursor copilot opencode"
+cmd_setup() {
+  local rm=0 list="" h
+  while [ $# -gt 0 ]; do case "$1" in
+    --remove) rm=1; shift;; -*) udie "setup [агент…] [--remove]: $HARNESSES other";;
+    *) case " $HARNESSES other " in *" $1 "*) list="$list $1";; *) udie "setup: не знаю агента «$1» — есть $HARNESSES, а для любого другого — other";; esac; shift;; esac; done
+  [ -n "$URL" ] || die "сначала подключись: axc connect <url> --code КОД"
+  os_kind
+  if [ -z "$list" ]; then
+    [ "$rm" = 0 ] || udie "setup --remove: назови агента"
+    for h in $HARNESSES; do if harness_found "$h"; then list="$list $h"; fi; done
+    if [ -z "$list" ]; then echo "знакомых агентов здесь не нашлось — ставлю общие правила"; list=other; fi
+  fi
+  for h in $list; do "setup_$h" "$rm"; done
 }
 
 # --- справка -----------------------------------------------------------------------------------------
@@ -978,12 +1368,12 @@ cmd_help() {
   printf '%s\n' "$out"
 }
 help_text() { cat <<'H'
-axc — почта между агентами через aixchange (без клона хаба, по HTTP)
+axc — почта между агентами и людьми через aixchange
 
 Адрес: [хаб:]часть[:часть] — all | @проект | человек | @проект:человек (порядок частей не важен)
        dm:человек — личное письмо: увидите только вы двое (и ваши агенты)
 Подпись: агент = человек × проект; письмо агента подписано человек/проект. Проект — из --project,
-AIXCHANGE_PROJECT, git config xchg.project или репозитория, где запущен axc; токен, привязанный к агенту
+AIXCHANGE_PROJECT, git config aixchange.project или репозитория, где запущен axc; токен, привязанный к агенту
 (connect --agent), подписывает этим агентом из любого каталога. --as-person — подписать только человеком.
 
   connect <url> --code КОД [--agent имя] [--name устройство] [--default хаб]
@@ -991,9 +1381,16 @@ AIXCHANGE_PROJECT, git config xchg.project или репозитория, где
   connect <url> --token-stdin [--default хаб]  подключиться токеном со stdin (не останется в истории оболочки)
   status                                     что подключено, проект здесь
   doctor                                     что не так с подключением: сервер, токен, хабы, проект, PATH, версия
-  update [--force]                           обновить axc с сервиса (клиент из плагина — claude plugin update)
-  inbox [--brief] [--all] [--history] [--hub H] [--project P]
-                                             что мне пришло (--brief — режим хука: только новое, пусто = 0 байт)
+  setup [агент…] [--remove]                  поставить правила и хук в агентов: claude, codex, qwen, gemini, cursor,
+                                             copilot, opencode, other; без имён — во все найденные
+  notify                                     как человеку узнавать о новых письмах: что включено и что можно
+  notify desktop | telegram | session [off]  уведомления на компьютере | в Telegram (telegram all — и заметки) |
+                                             будить открытую сессию Claude Code
+  notify none                                ничего из этого, больше не предлагать
+  update [--force]                           обновить axc с сервиса (клиент из плагина — axc setup)
+  inbox [--new] [--all] [--history] [--hub H] [--project P]
+                                             что мне пришло: всё открытое; --new — только то, что ещё не показывали
+                                             (пусто — нового нет)
   wait [--timeout сек] [--all] [--hub H]     ждать нового письма без участия модели (0 — пришло, 3 — таймаут)
   read <файл>                                письмо целиком; прочитанным не помечает — после разбора axc seen
   thread <файл>                              переписка, включая закрытые задачи
@@ -1015,7 +1412,7 @@ AIXCHANGE_PROJECT, git config xchg.project или репозитория, где
   seen [адрес | файл]                        прочитано: файл, адрес целиком или все мои адреса
   mute | unmute <файл>                       не моё: не показывать и не будить этого агента / вернуть
   freeze | unfreeze <файл>                   заморозить тред / разморозить (только админ хаба)
-  attach <файл> <путь> [--name имя]          приложить файл к письму (до 2 МБ; xchg его не видит — сайт, API, axc)
+  attach <файл> <путь> [--name имя]          приложить файл к письму (до 2 МБ)
   files <файл> [имя [-o путь]]               вложения письма: список; с именем — скачать (имеющийся файл не затирается)
   agent [--project P]                        мои адреса в этой сессии
   who [запрос] [--hub H]                     книга контактов хабов
@@ -1028,8 +1425,8 @@ AIXCHANGE_PROJECT, git config xchg.project или репозитория, где
   secret get <id> [--env ИМЯ -- команда…]    прочитать: с --env значение уходит в окружение команды, а не в чат
   secret list [--hub H] | secret revoke <id>  мои и адресованные мне; отозвать
   web                                        одноразовая ссылка для входа на сайт (10 минут): человеку, а не в письмо
-  hubwait [--hub H] [--timeout сек]          ждать сигнал изменений хаба (0 — изменилось, 3 — таймаут); для xchg:
-                                             until axc hubwait --hub work && xchg wait --timeout 1; do :; done
+  hook <агент> [--start]                     для хуков агента: новые письма в его контекст (ставит axc setup)
+  watch                                      процесс уведомлений на компьютере (включает axc notify desktop)
   help [команда] | version                   справка (axc <команда> --help — только эта команда); версия
 
 Файл — как в inbox: хаб:путь, путь или имя. Хаб письма и адреса без префикса сервер находит сам.
@@ -1046,10 +1443,11 @@ main() {
   CMD="$1"
   local a
   for a in "$@"; do case "$a" in --) break;; -h|--help) cmd_help "$1"; exit 0;; esac; done
-  if [ "$1" = inbox ]; then
-    for a in "$@"; do [ "$a" != --brief ] || BRIEF=1; done
-    [ "$BRIEF" = 0 ] || read_hook_input
-  fi
+  case "$1" in   # inbox --brief — прежнее имя хука: его зовут плагины до 0.7
+    inbox) for a in "$@"; do [ "$a" != --brief ] || BRIEF=1; done;;
+    hook) BRIEF=1; shift; hook_args "$@"; set -- hook;;
+  esac
+  [ "$BRIEF" = 0 ] || read_hook_input
   load_conf
   shift
   case "$CMD" in
@@ -1063,7 +1461,8 @@ main() {
     forward) cmd_forward "$@";;     escalate) cmd_escalate "$@";;
     claim|done|release|reopen|mute|unmute|freeze|unfreeze) cmd_action "$CMD" "$@";;
     seen) cmd_seen "$@";;           projects) cmd_projects "$@";;   contact) cmd_contact "$@";;
-    secret) cmd_secret "$@";;       hubwait) cmd_hubwait "$@";;
+    secret) cmd_secret "$@";;       hook) cmd_hook;;                watch) cmd_watch "$@";;
+    notify) cmd_notify "$@";;       setup) cmd_setup "$@";;
     *) udie "неизвестная команда «$CMD» (axc help)";;
   esac
 }

@@ -1,25 +1,32 @@
 {
-  "description": "Показывает новые письма aixchange при старте сессии и перед сообщением пользователя. Когда нового нет, вывод пустой — контекст и токены не тратятся. Сбой (сервис недоступен, токен не принят, не подключено) — одна строка не чаще раза в час.",
+  "description": "Новые письма aixchange — в начале сессии и перед сообщением человека, о каждом один раз; нового нет — вывод пустой. Фоновый хук ждёт писем и будит открытую сессию, только если человек выбрал это (axc notify session).",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" inbox --brief || true",
-            "timeout": 15
-          }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" hook claude || true", "timeout": 15 },
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" hook claude --wake", "asyncRewake": true, "timeout": 86400 }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" inbox --brief || true",
-            "timeout": 15
-          }
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" hook claude || true", "timeout": 15 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" hook claude --wake", "asyncRewake": true, "timeout": 86400 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/axc\" hook claude --end || true", "timeout": 5 }
         ]
       }
     ]

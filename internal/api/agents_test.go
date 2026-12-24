@@ -20,6 +20,7 @@ type env struct {
 	t   *testing.T
 	svc *hub.Service
 	mux *http.ServeMux
+	api *Handler
 	tok map[string]string
 }
 
@@ -49,8 +50,8 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	e := &env{t: t, svc: svc, mux: http.NewServeMux(), tok: map[string]string{}}
-	New(svc).Register(e.mux)
+	e := &env{t: t, svc: svc, mux: http.NewServeMux(), api: New(svc), tok: map[string]string{}}
+	e.api.Register(e.mux)
 	for _, h := range []string{"alice", "bob", "carol"} {
 		e.tok[h] = e.token(h, "laptop", "")
 	}

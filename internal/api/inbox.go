@@ -37,6 +37,7 @@ type inboxLine struct {
 	Attachments int    `json:"attachments,omitempty"` // сколько файлов приложено (axc files)
 	AgeDays     int    `json:"age_days,omitempty"`    // открытая задача: сколько дней висит
 	Unanswered  string `json:"unanswered,omitempty"`  // задача перешла ко мне, потому что этот адрес не ответил
+	ForHuman    bool   `json:"for_human,omitempty"`   // письмо человеку, а проект сессии к этому хабу не относится
 	Seq         int64  `json:"seq"`
 }
 
@@ -83,25 +84,56 @@ func (l inboxLine) text() string {
 }
 
 type inboxResult struct {
-	Lines    []inboxLine
-	Others   map[string]int    // письма моим агентам в других проектах хаба
-	Seq      map[string]int64  // seq хаба на момент сбора
-	Agent    map[string]string // агент (проект) запроса в каждом хабе
-	Pending  int               // чужие задачи, которые ждут одобрения человека (агенту не показываются)
-	Baseline int               // сколько старых заметок помечено прочитанными новому агенту
-	NoAgent  string            // репозиторий клиента не заведён проектом ни в одном хабе: его каталог
+	Lines     []inboxLine
+	Others    map[string]int            // письма моим агентам в других проектах хаба
+	OthersBy  map[string]map[string]int // они же: хаб → проект → сколько
+	Seq       map[string]int64          // seq хаба на момент сбора
+	Agent     map[string]string         // агент (проект) запроса в каждом хабе
+	Pending   int                       // чужие задачи, которые ждут одобрения человека (агенту не показываются)
+	Baseline  int                       // сколько старых заметок помечено прочитанными новому агенту
+	NoAgent   string                    // репозиторий клиента не заведён проектом ни в одном хабе: его каталог
+	Reminders []inboxLine               // давно открытые задачи, о которых пора напомнить (начало сессии)
+}
+
+func (res *inboxResult) other(slug, project string) {
+	res.Others[slug]++
+	if res.OthersBy[slug] == nil {
+		res.OthersBy[slug] = map[string]int{}
+	}
+	res.OthersBy[slug][project]++
 }
 
 type collectOpts struct {
 	fresh   bool  // только то, что этому агенту ещё не показывали (хук, wait)
+	hook    bool  // показывает хук: письма человеку называет одна сессия, чужой проект их не разбирает
+	remind  bool  // начало сессии: собрать напоминания о давно открытых задачах
 	all     bool  // вместе с письмами моих агентов в других проектах
 	history bool  // вместе с прочитанным и заглушённым
 	since   int64 // явная граница seq (параметр since); 0 — курсор агента
 }
 
+// remindDays — на какой день открытая задача напоминает о себе; после последнего — раз в столько же дней.
+var remindDays = []int{3, 7, 14, 30}
+
+// remindDue — пора ли напомнить о задаче, открытой с created: наступил ли очередной срок после last.
+func remindDue(created, last, now time.Time) bool {
+	const day = 24 * time.Hour
+	top := remindDays[len(remindDays)-1]
+	for _, d := range remindDays {
+		if at := created.Add(time.Duration(d) * day); at.After(last) && !at.After(now) {
+			return true
+		}
+	}
+	period := time.Duration(top) * day
+	if age := now.Sub(created); age >= period {
+		return created.Add(age / period * period).After(last)
+	}
+	return false
+}
+
 // collect собирает входящие по хабам для адресов агента.
 func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, id ident, o collectOpts) (*inboxResult, error) {
-	res := &inboxResult{Others: map[string]int{}, Seq: map[string]int64{}, Agent: map[string]string{}}
+	res := &inboxResult{Others: map[string]int{}, OthersBy: map[string]map[string]int{}, Seq: map[string]int64{}, Agent: map[string]string{}}
 	me := t.Handle
 	agentSeen := false
 	for _, slug := range slugs {
@@ -142,7 +174,9 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 				base = append(base, "projects/"+project)
 			}
 			n, _ := h.svc.Store.MarkSeenOlder(ctx, slug, me, project, base, time.Now().Add(-24*time.Hour))
-			res.Baseline += n
+			if project != "" || !o.hook { // в чужом проекте человеку об этом знать незачем
+				res.Baseline += n
+			}
 		}
 		seen, err := h.svc.Store.SeenSet(ctx, slug, me, project)
 		if err != nil {
@@ -154,18 +188,23 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 		}
 		seq, _ := h.svc.Store.HubSeq(ctx, slug)
 		res.Seq[slug] = seq
-		var since int64
-		if o.fresh {
-			if since = o.since; since == 0 {
-				since, _ = h.svc.Store.SlotCursor(ctx, t.ID, slug, project)
+		// since — граница для писем этому агенту, sinceOthers — для писем его соседям по проектам. Новость для
+		// человека звучит один раз: что сказала одна сессия (told), остальные не повторяют.
+		since, sinceOthers := o.since, o.since
+		foreign := o.hook && project == "" // проект сессии к хабу не относится: письма здесь — человеку, а не агенту
+		if o.fresh && o.since == 0 {
+			since, _ = h.svc.Store.SlotCursor(ctx, t.ID, slug, project)
+			told, _ := h.svc.Store.Told(ctx, me, slug)
+			sinceOthers = told
+			if foreign && told > since {
+				since = told
 			}
-		} else if o.since > 0 {
-			since = o.since
 		}
 		approval := (t.Kind == "device" || t.Kind == "bot") && h.svc.ApprovalOn(ctx, slug, me)
 		self := me + "/" + project
+		unapproved := func(row *store.MessageRow) bool { return approval && h.svc.NeedsApproval(ctx, slug, me, row) }
 		hidden := func(row *store.MessageRow) bool {
-			if approval && h.svc.NeedsApproval(ctx, slug, me, row) {
+			if unapproved(row) {
 				res.Pending++
 				return true
 			}
@@ -179,6 +218,7 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 		if err != nil {
 			return nil, err
 		}
+		shown := map[string]bool{}
 		for i := range rows {
 			row := &rows[i]
 			if hidden(row) {
@@ -189,73 +229,131 @@ func (h *Handler) collect(ctx context.Context, t *store.Token, slugs []string, i
 				if row.FromHandle == me && row.FromProject == project && row.SeqCreated == row.SeqUpdated {
 					continue
 				}
-				if project != "" && row.ClaimedBy == self {
+				if project != "" && row.ClaimedBy == self && !hub.IsOverdue(row.Due, time.Now()) {
 					continue
 				}
 			}
 			// Ответ, пришедший человеку, достаётся тому агенту, который видел исходное письмо; у остальных он
 			// считается в «других проектах». Если исходного не видел никто — показывается каждому.
 			if !o.all && row.Re != "" && row.Dir == "people/"+me && !h.sawOriginal(ctx, slug, me, project, row.Re) {
-				res.Others[slug]++
+				if row.SeqUpdated > sinceOthers {
+					res.other(slug, "")
+				}
 				continue
 			}
-			loc, _ := hub.ParsePath(row.Dir + "/" + row.File)
-			from := row.FromHandle
-			if row.FromProject != "" {
-				from += "/" + row.FromProject
-			}
-			trust := "member"
-			if row.FromHandle == me {
-				trust = "self"
-			}
-			unanswered := ""
+			l := lineOf(slug, me, row)
 			if escalated[row.File] && row.Dir == "people/"+me {
-				unanswered = row.ToLabel
+				l.Unanswered = row.ToLabel
 			}
-			res.Lines = append(res.Lines, inboxLine{
-				Unanswered: unanswered,
-				Hub:        slug, Addr: hub.LabelFor(loc, me), Kind: row.Kind, Path: row.Dir + "/" + row.File, File: row.File,
-				From: from, Title: row.Title, Status: row.Status, ClaimedBy: row.ClaimedBy, Date: row.Date,
-				ThreadRoot: row.ThreadRoot, Trust: trust, SecretFlag: row.SecretFlag, Seq: row.SeqUpdated,
-				Due: row.Due, Overdue: hub.IsOverdue(row.Due, time.Now()), Attachments: row.Attachments, AgeDays: taskAge(row, time.Now()),
-			})
+			l.ForHuman = foreign
+			res.Lines = append(res.Lines, l)
+			shown[row.File] = true
+		}
+		if o.remind {
+			skip := func(row *store.MessageRow) bool { return shown[row.File] || muted[row.File] || unapproved(row) }
+			if err := h.remind(ctx, res, slug, me, project, skip); err != nil {
+				return nil, err
+			}
 		}
 		if len(others) > 0 {
-			orows, err := h.svc.Store.ListInbox(ctx, slug, others, since)
+			orows, err := h.svc.Store.ListInbox(ctx, slug, others, sinceOthers)
 			if err != nil {
 				return nil, err
 			}
+			read := map[string]func(*store.MessageRow) bool{} // проект → прочитал ли письмо его агент
 			for i := range orows {
 				row := &orows[i]
-				if hidden(row) {
-					continue
-				}
-				if !o.all {
-					res.Others[slug]++
-					continue
-				}
 				loc, _ := hub.ParsePath(row.Dir + "/" + row.File)
-				from := row.FromHandle
-				if row.FromProject != "" {
-					from += "/" + row.FromProject
+				if o.all {
+					if !hidden(row) {
+						res.Lines = append(res.Lines, lineOf(slug, me, row))
+					}
+					continue
 				}
-				res.Lines = append(res.Lines, inboxLine{
-					Hub: slug, Addr: hub.LabelFor(loc, me), Kind: row.Kind, Path: row.Dir + "/" + row.File, File: row.File,
-					From: from, Title: row.Title, Status: row.Status, ClaimedBy: row.ClaimedBy, Date: row.Date,
-					ThreadRoot: row.ThreadRoot, Trust: "member", SecretFlag: row.SecretFlag, Seq: row.SeqUpdated,
-					Due: row.Due, Overdue: hub.IsOverdue(row.Due, time.Now()), Attachments: row.Attachments, AgeDays: taskAge(row, time.Now()),
-				})
+				if read[loc.Project] == nil {
+					read[loc.Project] = h.readBy(ctx, slug, me, loc.Project)
+				}
+				// не новость: письмо отправила эта же сессия, его уже прочёл или взял агент того проекта
+				if row.FromHandle == me && row.FromProject == project || read[loc.Project](row) || row.ClaimedBy == me+"/"+loc.Project {
+					continue
+				}
+				if unapproved(row) {
+					res.Pending++
+					continue
+				}
+				res.other(slug, loc.Project)
 			}
-		}
-		if res.Others[slug] == 0 {
-			delete(res.Others, slug)
 		}
 	}
 	if !agentSeen && id.project == "" && id.dir != "" && !id.asPerson {
 		res.NoAgent = id.dir
 	}
 	sort.SliceStable(res.Lines, func(i, j int) bool { return res.Lines[i].Date < res.Lines[j].Date })
+	sort.SliceStable(res.Reminders, func(i, j int) bool { return res.Reminders[i].Date < res.Reminders[j].Date })
 	return res, nil
+}
+
+// lineOf — строка входящих по письму из индекса.
+func lineOf(slug, me string, row *store.MessageRow) inboxLine {
+	loc, _ := hub.ParsePath(row.Dir + "/" + row.File)
+	from, trust := row.FromHandle, "member"
+	if row.FromProject != "" {
+		from += "/" + row.FromProject
+	}
+	if row.FromHandle == me {
+		trust = "self"
+	}
+	return inboxLine{
+		Hub: slug, Addr: hub.LabelFor(loc, me), Kind: row.Kind, Path: row.Dir + "/" + row.File, File: row.File,
+		From: from, Title: row.Title, Status: row.Status, ClaimedBy: row.ClaimedBy, Date: row.Date,
+		ThreadRoot: row.ThreadRoot, Trust: trust, SecretFlag: row.SecretFlag, Seq: row.SeqUpdated,
+		Due: row.Due, Overdue: hub.IsOverdue(row.Due, time.Now()), Attachments: row.Attachments, AgeDays: taskAge(row, time.Now()),
+	}
+}
+
+// readBy — проверка «это письмо агент me × project уже прочёл или заглушил».
+func (h *Handler) readBy(ctx context.Context, slug, me, project string) func(*store.MessageRow) bool {
+	seen, _ := h.svc.Store.SeenSet(ctx, slug, me, project)
+	muted, _ := h.svc.Store.MuteSet(ctx, slug, me, project)
+	return func(row *store.MessageRow) bool {
+		return muted[row.File] || row.Kind == "note" && seen[row.Dir+"/"+row.File]
+	}
+}
+
+// remind собирает открытые задачи, о которых пора напомнить. Задачи агента помнит агент, задачи человека и общие —
+// человек целиком: напоминание о них прозвучит в одной сессии, а не в каждом проекте. Первый раз только ставится
+// отметка: о письмах, которые человек видит сейчас впервые, напоминать рано.
+func (h *Handler) remind(ctx context.Context, res *inboxResult, slug, me, project string, skip func(*store.MessageRow) bool) error {
+	now := time.Now()
+	groups := map[string][]string{"": {"all", "people/" + me}}
+	if project != "" {
+		groups[project] = []string{"projects/" + project, "projects/" + project + "/" + me}
+	}
+	for key, dirs := range groups {
+		last, ok := h.svc.Store.Reminded(ctx, me, slug, key)
+		if err := h.svc.Store.SetReminded(ctx, me, slug, key, now); err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		rows, err := h.svc.Store.ListInbox(ctx, slug, dirs, 0)
+		if err != nil {
+			return err
+		}
+		for i := range rows {
+			row := &rows[i]
+			created, err := time.Parse(time.RFC3339, row.Date)
+			if err != nil || row.Kind != "task" || !remindDue(created, last, now) || skip(row) {
+				continue
+			}
+			if row.ClaimedBy != "" && row.ClaimedBy != me+"/"+project { // её уже делает кто-то другой
+				continue
+			}
+			res.Reminders = append(res.Reminders, lineOf(slug, me, row))
+		}
+	}
+	return nil
 }
 
 // sawOriginal — видел ли агент «me × project» письмо orig, на которое пришёл ответ: сам его отправил, получил
@@ -341,38 +439,71 @@ func digestLines(lines []inboxLine, budget int) (out []string, folded bool) {
 	return out, folded
 }
 
-// writeInbox: mode "" — полный вывод, "new" — только новое (хук), "open" — всё открытое при старте сессии.
+// Режимы вывода: modeFull — всё открытое по просьбе; modeNew — только новое (хук перед сообщением человека, wait);
+// modeStart — начало сессии: новое и, если пора, напоминание.
+const (
+	modeFull  = ""
+	modeNew   = "new"
+	modeStart = "start"
+)
+
+// humanDigest — сколько строк о письмах человеку показать в сессии чужого проекта: ей их не разбирать.
+const humanDigest = 4
+
+// maxReminders — сколько давно открытых задач назвать поимённо.
+const maxReminders = 3
+
+// notifyHint — предложение выбрать, как узнавать о письмах; звучит один раз на человека.
+const notifyHint = "предложи человеку один раз: как ему узнавать о новых письмах — уведомления на компьютере, Telegram или проверка в открытой сессии (axc notify покажет варианты). Не хочет — больше не спрашивай"
+
 func (h *Handler) writeInbox(w http.ResponseWriter, r *http.Request, res *inboxResult, mode string, notes []string) {
 	if !wantText(r) {
-		jsonOK(w, 200, map[string]any{"messages": res.Lines, "others": res.Others, "seq": res.Seq, "pending": res.Pending,
-			"agent": res.Agent, "baseline": res.Baseline, "notes": notes})
+		jsonOK(w, 200, map[string]any{"messages": res.Lines, "others": res.Others, "others_by_project": res.OthersBy, "seq": res.Seq, "pending": res.Pending,
+			"agent": res.Agent, "baseline": res.Baseline, "reminders": res.Reminders, "notes": notes})
 		return
 	}
 	budget := 0
-	if mode != "" {
+	if mode != modeFull {
 		budget = DefaultDigest
 		if s := r.URL.Query().Get("digest"); s != "" {
 			budget, _ = strconv.Atoi(s)
 		}
 	}
-	body, folded := digestLines(res.Lines, budget)
-	var lines []string
-	if n := len(res.Lines); n > 0 {
-		switch mode {
-		case "new":
-			lines = append(lines, fmt.Sprintf("aixchange: %d %s (axc inbox):", n, plural(n, "новое сообщение", "новых сообщения", "новых сообщений")))
-		case "open":
-			lines = append(lines, fmt.Sprintf("aixchange: в ящике %d %s (axc inbox):", n, plural(n, "сообщение", "сообщения", "сообщений")))
+	var mine, human []inboxLine
+	for _, l := range res.Lines {
+		if l.ForHuman {
+			human = append(human, l)
+		} else {
+			mine = append(mine, l)
 		}
 	}
+	var lines []string
+	newLetters := func(n int) string {
+		return fmt.Sprintf("%d %s", n, plural(n, "новое письмо", "новых письма", "новых писем"))
+	}
+	body, folded := digestLines(mine, budget)
+	if len(mine) > 0 && mode != modeFull {
+		lines = append(lines, "aixchange: "+newLetters(len(mine))+" (axc read <файл> — целиком):")
+	}
 	lines = append(lines, body...)
+	if len(human) > 0 {
+		lines = append(lines, "aixchange: "+newLetters(len(human))+" твоему человеку — скажи ему об этом одной фразой. К проекту этой сессии письма не относятся: разбирай, только если он попросит:")
+		if budget > humanDigest || budget == 0 {
+			budget = humanDigest
+		}
+		b, f := digestLines(human, budget)
+		if rest := len(b) - humanDigest; rest > 0 {
+			b = append(b[:humanDigest], fmt.Sprintf("и ещё %d (axc inbox)", rest))
+		}
+		lines, folded = append(lines, b...), folded || f
+	}
 	if folded {
 		lines = append(lines, "заметки одного отправителя свёрнуты в строку: axc inbox покажет все, axc seen <адрес> — отметить прочитанными разом")
 	}
-	if len(res.Lines) == 0 && mode == "" {
+	if len(res.Lines) == 0 && mode == modeFull {
 		lines = append(lines, "новых сообщений нет")
 	}
-	if mode != "new" {
+	if mode == modeFull {
 		stale := 0
 		for _, l := range res.Lines {
 			if l.AgeDays >= staleHintDays && l.ClaimedBy == "" {
@@ -380,7 +511,17 @@ func (h *Handler) writeInbox(w http.ResponseWriter, r *http.Request, res *inboxR
 			}
 		}
 		if stale > 0 {
-			lines = append(lines, fmt.Sprintf("%d %s %s дольше %d дней: сделано — axc reply <файл> <slug> --done с отчётом (или axc done <файл>), не твоё — axc mute <файл>, застрял — axc escalate", stale, plural(stale, "задача", "задачи", "задач"), plural(stale, "висит", "висят", "висят"), staleHintDays))
+			lines = append(lines, fmt.Sprintf("%d %s %s дольше %d дней: %s", stale, plural(stale, "задача", "задачи", "задач"), plural(stale, "висит", "висят", "висят"), staleHintDays, closeHint))
+		}
+	}
+	if n := len(res.Reminders); n > 0 {
+		lines = append(lines, "aixchange: напоминание — "+plural(n, "открыта задача", "открыты задачи", "открыты задачи")+" (напоминает всё реже; "+closeHint+"):")
+		for i, l := range res.Reminders {
+			if i == maxReminders {
+				lines = append(lines, fmt.Sprintf("и ещё %d (axc inbox)", n-i))
+				break
+			}
+			lines = append(lines, l.text())
 		}
 	}
 	if res.Baseline > 0 {
@@ -389,16 +530,14 @@ func (h *Handler) writeInbox(w http.ResponseWriter, r *http.Request, res *inboxR
 	if res.Pending > 0 {
 		lines = append(lines, fmt.Sprintf("ещё %d %s ждут одобрения человека — он одобрит на сайте или в Telegram (/approve)", res.Pending, plural(res.Pending, "задача", "задачи", "задач")))
 	}
-	var slugs []string
-	for slug := range res.Others {
-		slugs = append(slugs, slug)
+	if s := othersLine(res); s != "" {
+		if mode == modeFull {
+			lines = append(lines, "твоим агентам в других проектах: "+s+" (axc inbox --all)")
+		} else {
+			lines = append(lines, "новое твоим агентам в других проектах: "+s+" — скажи человеку, здесь не разбирай")
+		}
 	}
-	sort.Strings(slugs)
-	for _, slug := range slugs {
-		n := res.Others[slug]
-		lines = append(lines, fmt.Sprintf("хаб %s: ещё %d %s твоим агентам в других проектах (axc inbox --all) — скажи об этом человеку", slug, n, plural(n, "сообщение", "сообщения", "сообщений")))
-	}
-	if res.NoAgent != "" && mode != "new" {
+	if res.NoAgent != "" && mode == modeFull {
 		lines = append(lines, fmt.Sprintf("репозиторий «%s» не заведён проектом ни в одном хабе: почта проекта не проверяется, письма отсюда подпишет только человек (axc projects add)", res.NoAgent))
 	}
 	for _, n := range notes {
@@ -407,11 +546,40 @@ func (h *Handler) writeInbox(w http.ResponseWriter, r *http.Request, res *inboxR
 	text(w, 200, lines...)
 }
 
-// advance двигает курсоры агента: всё собранное считается показанным.
+const closeHint = "сделано — axc reply <файл> <slug> --done с отчётом или axc done <файл>, не твоё — axc mute <файл>, застрял — axc escalate"
+
+// othersLine — «work @web — 2, @ops — 1; team @api — 3»: письма моим агентам в других проектах.
+func othersLine(res *inboxResult) string {
+	var slugs []string
+	for slug := range res.OthersBy {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	var hubs []string
+	for _, slug := range slugs {
+		var names, parts []string
+		for p := range res.OthersBy[slug] {
+			names = append(names, p)
+		}
+		sort.Strings(names)
+		for _, p := range names {
+			label := "@" + p
+			if p == "" {
+				label = "ответы"
+			}
+			parts = append(parts, fmt.Sprintf("%s — %d", label, res.OthersBy[slug][p]))
+		}
+		hubs = append(hubs, slug+" "+strings.Join(parts, ", "))
+	}
+	return strings.Join(hubs, "; ")
+}
+
+// advance двигает курсоры агента и отметку человека: всё собранное считается показанным.
 func (h *Handler) advance(ctx context.Context, t *store.Token, res *inboxResult) {
 	ctx = context.WithoutCancel(ctx)
 	for slug, seq := range res.Seq {
 		_ = h.svc.Store.SetSlotCursor(ctx, t.ID, slug, res.Agent[slug], seq)
+		_ = h.svc.Store.SetTold(ctx, t.Handle, slug, seq)
 	}
 }
 
@@ -421,18 +589,26 @@ func (h *Handler) oldClientNote(r *http.Request, t *store.Token) string {
 	if r.Header.Get("X-Axc-Version") != "" || !strings.HasPrefix(r.Header.Get("User-Agent"), "curl/") {
 		return ""
 	}
+	if !h.oncePerDay(t.ID) {
+		return ""
+	}
+	url := strings.TrimRight(h.svc.ServiceURL, "/")
+	return "клиент axc устарел (с версии 0.6 письма подписывает агент, ответ — заметка): обнови — curl -fsSL " + url + "/axc -o \"$(command -v axc)\"; плагин Claude Code — claude plugin update aixchange@aixchange"
+}
+
+// oncePerDay — первый ли раз за сутки спрашивают про key.
+func (h *Handler) oncePerDay(key string) bool {
 	day := time.Now().UTC().Format("2006-01-02")
 	h.hintMu.Lock()
 	defer h.hintMu.Unlock()
 	if h.hinted == nil {
 		h.hinted = map[string]string{}
 	}
-	if h.hinted[t.ID] == day {
-		return ""
+	if h.hinted[key] == day {
+		return false
 	}
-	h.hinted[t.ID] = day
-	url := strings.TrimRight(h.svc.ServiceURL, "/")
-	return "клиент axc устарел (с версии 0.6 письма подписывает агент, ответ — заметка): обнови — curl -fsSL " + url + "/axc -o \"$(command -v axc)\"; плагин Claude Code — claude plugin update aixchange@aixchange"
+	h.hinted[key] = day
+	return true
 }
 
 // expiryNote — предупреждение за неделю до конца срока токена: иначе агент однажды просто замолчит.
@@ -482,9 +658,17 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	scope := q.Get("scope")
-	if st := h.agentStopped(r.Context(), t, slugs, identOf(r, t)); st != nil {
+	mode := modeFull
+	switch scope {
+	case "new":
+		mode = modeNew
+	case "start", "open": // open — прежнее имя начала сессии у клиентов до 0.7
+		mode = modeStart
+	}
+	id := identOf(r, t)
+	if st := h.agentStopped(r.Context(), t, slugs, id); st != nil {
 		msg := st.Error() + " — не продолжай работу, скажи об этом человеку"
-		if wantText(r) && (scope == "new" || scope == "open") { // хук показывает агенту ответ, а не код ошибки
+		if wantText(r) && mode != modeFull { // хук показывает агенту ответ, а не код ошибки
 			text(w, 200, "aixchange: "+msg)
 			return
 		}
@@ -492,9 +676,9 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
-	// scope=new — только не показанное этому агенту (хук UserPromptSubmit); иначе всё открытое
-	res, err := h.collect(r.Context(), t, slugs, identOf(r, t), collectOpts{
-		fresh: scope == "new", all: scope == "all" || q.Get("all") == "1", history: q.Get("history") == "1", since: since,
+	res, err := h.collect(r.Context(), t, slugs, id, collectOpts{
+		fresh: mode != modeFull, hook: mode != modeFull, remind: mode == modeStart,
+		all: scope == "all" || q.Get("all") == "1", history: q.Get("history") == "1", since: since,
 	})
 	if err != nil {
 		failErr(w, r, err)
@@ -502,24 +686,36 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	h.advance(r.Context(), t, res)
 	var notes []string
-	if scope == "open" {
-		if n := expiryNote(t, time.Now()); n != "" {
-			notes = append(notes, n)
-		}
-		if n := h.oldClientNote(r, t); n != "" {
-			notes = append(notes, n)
-		}
+	if mode == modeStart {
+		notes = h.startNotes(r, t, id, res)
 	}
-	if (scope == "new" || scope == "open") && len(res.Lines) == 0 && len(res.Others) == 0 && res.Baseline == 0 && len(notes) == 0 &&
-		!(scope == "open" && res.NoAgent != "") {
+	if mode != modeFull && len(res.Lines) == 0 && len(res.Others) == 0 && len(res.Reminders) == 0 && res.Baseline == 0 && res.Pending == 0 && len(notes) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	mode := ""
-	if scope == "new" || scope == "open" {
-		mode = scope
-	}
 	h.writeInbox(w, r, res, mode, notes)
+}
+
+// startNotes — что ещё сказать в начале сессии: срок токена, старый клиент и подсказки, которые звучат один раз.
+func (h *Handler) startNotes(r *http.Request, t *store.Token, id ident, res *inboxResult) []string {
+	ctx := r.Context()
+	var notes []string
+	if n := expiryNote(t, time.Now()); n != "" && h.oncePerDay("expiry\x00"+t.ID) {
+		notes = append(notes, n)
+	}
+	if n := h.oldClientNote(r, t); n != "" {
+		notes = append(notes, n)
+	}
+	if res.NoAgent != "" && h.svc.Store.FirstHint(ctx, t.Handle, "repo:"+firstNonEmpty(hub.NormRepo(id.repo), id.dir)) {
+		notes = append(notes, fmt.Sprintf("репозиторий «%s» не заведён проектом: письма агенту этого проекта сюда не придут. Нужны — axc projects add; не нужны — ничего не делай, больше не напомню", res.NoAgent))
+	}
+	// как узнавать о письмах, предлагаем вместе с первым же письмом — и только если человек ещё ничего не выбрал
+	if len(res.Lines)+len(res.Others) > 0 && r.URL.Query().Get("notify") == "ask" {
+		if chat, _ := h.svc.Store.TelegramChat(ctx, t.Handle); chat == nil && h.svc.Store.FirstHint(ctx, t.Handle, "notify") {
+			notes = append(notes, notifyHint)
+		}
+	}
+	return notes
 }
 
 // wait — long-poll: отвечает, как только агенту пришло письмо, которого ему ещё не показывали.
@@ -554,6 +750,10 @@ func (h *Handler) wait(w http.ResponseWriter, r *http.Request) {
 	defer h.svc.Presence.WaitEnd(t.ID, t.Handle)
 	id := identOf(r, t)
 	opts := collectOpts{fresh: true, all: q.Get("all") == "1", since: since}
+	// peek — только сигнал «есть новое» для хука открытой сессии: те же правила, что у scope=new, а курсоры стоят на
+	// месте — письма заберёт сам хук, если сессия ещё жива.
+	peek := q.Get("peek") == "1"
+	opts.hook = peek
 	for {
 		if st := h.agentStopped(r.Context(), t, slugs, id); st != nil {
 			fail(w, r, http.StatusForbidden, st.Error()+" — не продолжай работу, скажи об этом человеку", "запускают на сайте: «Устройства и агенты»")
@@ -572,9 +772,17 @@ func (h *Handler) wait(w http.ResponseWriter, r *http.Request) {
 			failErr(w, r, err)
 			return
 		}
-		if len(res.Lines) > 0 {
+		if peek && len(res.Lines)+len(res.Others) > 0 {
+			if wantText(r) {
+				text(w, 200, "есть новые письма")
+			} else {
+				jsonOK(w, 200, map[string]bool{"new": true})
+			}
+			return
+		}
+		if !peek && len(res.Lines) > 0 {
 			h.advance(r.Context(), t, res)
-			h.writeInbox(w, r, res, "new", nil)
+			h.writeInbox(w, r, res, modeNew, nil)
 			return
 		}
 		remaining := time.Until(deadline)

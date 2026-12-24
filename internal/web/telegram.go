@@ -55,6 +55,24 @@ func (h *Handler) telegramUnlink(w http.ResponseWriter, r *http.Request) {
 	h.redirectOK(w, r, "/me", "Telegram отвязан")
 }
 
+// telegramNotes — присылать в чат и заметки или только задачи.
+func (h *Handler) telegramNotes(w http.ResponseWriter, r *http.Request) {
+	t := h.require(w, r)
+	if t == nil || !h.checkCSRF(w, r, t.ID) {
+		return
+	}
+	on := r.FormValue("on") == "1"
+	if err := h.svc.Store.SetTelegramNotes(r.Context(), t.Handle, on); err != nil {
+		h.internal(w, r, err)
+		return
+	}
+	msg := "Telegram: только задачи"
+	if on {
+		msg = "Telegram: задачи и заметки"
+	}
+	h.redirectOK(w, r, "/me#telegram", msg)
+}
+
 // tgLoginLimiter — ссылки входа в Telegram на один логин: не чаще раза в минуту (прежняя ссылка при этом действует).
 var tgLoginLimiter = ratelimit.New(1.0/60, 1)
 

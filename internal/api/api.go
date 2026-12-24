@@ -32,9 +32,12 @@ type Handler struct {
 	hookRate *ratelimit.Limiter // вызовы вебхуков по id
 	linkRate *ratelimit.Limiter // ссылки входа на сайт по аккаунту
 
-	hintMu sync.Mutex
-	idemMu [64]sync.Mutex    // ключи идемпотентности на время запроса, по хешу (idemLock)
-	hinted map[string]string // токен → день, когда клиенту последний раз советовали обновиться
+	BotName func() string // имя Telegram-бота сервиса; nil или "" — бота нет
+
+	hintMu   sync.Mutex
+	idemMu   [64]sync.Mutex    // ключи идемпотентности на время запроса, по хешу (idemLock)
+	hinted   map[string]string // что и в какой день уже подсказывали (oncePerDay)
+	watching map[string]int    // устройство → открытых watch
 }
 
 // New создаёт обработчик.
@@ -64,6 +67,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/agent", h.agent)
 	mux.HandleFunc("GET /v1/inbox", h.inbox)
 	mux.HandleFunc("GET /v1/inbox/wait", h.wait)
+	mux.HandleFunc("GET /v1/watch", h.watch)
+	mux.HandleFunc("GET /v1/notify", h.notify)
+	mux.HandleFunc("POST /v1/notify", h.notifySet)
 	mux.HandleFunc("GET /v1/search", h.search)
 	mux.HandleFunc("POST /v1/seen", h.seenAddr)
 	mux.HandleFunc("GET /v1/messages/{file}", h.read)
@@ -232,6 +238,7 @@ func (h *Handler) pair(w http.ResponseWriter, r *http.Request) {
 		reqlog.Set(r, nt.Handle, nt.Name, nt.Kind, nt.Agent)
 		h.svc.Record(ctx, "token.create", nt.Handle, "", hub.TokenDetail(store.TokenSpec{Name: nt.Name, Agent: nt.Agent, Days: p.Days})+", по коду подключения")
 		if old != nil && old.Handle == nt.Handle && old.Kind == "device" && old.Name == nt.Name && old.Agent == nt.Agent {
+			_ = h.svc.Store.CopyCursors(ctx, old.ID, nt.ID)
 			_ = h.svc.Store.RevokeTokenID(ctx, old.ID)
 		}
 		if p.Agent != "" { // именованный агент сразу адресуем: в хабе кода или в личном хабе человека

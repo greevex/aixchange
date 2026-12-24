@@ -25,7 +25,8 @@ func (s *Service) OverdueTick(ctx context.Context, now time.Time) int {
 			title = row.File
 		}
 		payload, _ := json.Marshal(map[string]string{"path": row.Dir + "/" + row.File, "title": title, "from": row.FromHandle, "due": row.Due, "by": row.ClaimedBy})
-		if _, err := s.Store.AppendEvent(ctx, row.Hub, "task.overdue", row.File, string(payload)); err == nil {
+		if seq, err := s.Store.AppendEvent(ctx, row.Hub, "task.overdue", row.File, string(payload)); err == nil {
+			_ = s.Store.TouchSeq(ctx, row.Hub, row.File, seq) // срок вышел — агент услышит о задаче ещё раз
 			s.Notify(row.Hub)
 		}
 		n++

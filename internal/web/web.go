@@ -130,6 +130,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	static, _ := fs.Sub(assets, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServer(http.FS(static)))))
 	mux.HandleFunc("GET /axc", h.serveAsset("static/axc", "text/x-shellscript; charset=utf-8"))
+	mux.HandleFunc("GET /plugin/opencode.js", h.serveAsset("static/opencode.js", "text/javascript; charset=utf-8"))
 	skillRU, skillEN := h.serveAsset("static/skill.md", "text/markdown; charset=utf-8"), h.serveAsset("static/skill.en.md", "text/markdown; charset=utf-8")
 	mux.HandleFunc("GET /skill", func(w http.ResponseWriter, r *http.Request) { // ?lang=en — правила по-английски
 		if r.URL.Query().Get("lang") == "en" {
@@ -223,6 +224,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	route("POST /me/invites/{code}/revoke", h.revokeUserInvite)
 	route("POST /me/telegram", h.telegramLink)
 	route("POST /me/telegram/unlink", h.telegramUnlink)
+	route("POST /me/telegram/notes", h.telegramNotes)
 	route("POST /me/telegram/mute", h.telegramMute)
 	route("POST /me/email", h.meEmail)
 	route("GET /me/email/{code}", h.meEmailConfirm)

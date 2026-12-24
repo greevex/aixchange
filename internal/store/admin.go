@@ -50,6 +50,7 @@ func (s *Store) migrateAdmin() error {
 		`ALTER TABLE accounts ADD COLUMN bot_owner TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE telegram_chats ADD COLUMN digest INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE telegram_chats ADD COLUMN digest_sent TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE telegram_chats ADD COLUMN notes INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE messages ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE hubs ADD COLUMN approval INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE memberships ADD COLUMN approval INTEGER NOT NULL DEFAULT 0`,
@@ -422,7 +423,7 @@ func (s *Store) DeleteAccount(ctx context.Context, handle string) error {
 		`DELETE FROM cursors_seen WHERE handle = ?`, `DELETE FROM mutes WHERE handle = ?`, `DELETE FROM pairing_codes WHERE handle = ?`,
 		`DELETE FROM invites WHERE created_by = ?`, `DELETE FROM telegram_chats WHERE handle = ?`, `DELETE FROM telegram_mutes WHERE handle = ?`, `DELETE FROM approvals WHERE handle = ?`,
 		`DELETE FROM idem WHERE handle = ?`, `DELETE FROM webhooks WHERE bot = ?`, `DELETE FROM login_links WHERE handle = ?`, `DELETE FROM telegram_codes WHERE handle = ?`,
-		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`, `DELETE FROM agent_ctl WHERE handle = ?`, `DELETE FROM group_members WHERE handle = ?`, `DELETE FROM sso_identities WHERE handle = ?`, `DELETE FROM mail_cursors WHERE handle = ?`,
+		`DELETE FROM agents WHERE handle = ?`, `DELETE FROM slot_init WHERE handle = ?`, `DELETE FROM web_seen WHERE handle = ?`, `DELETE FROM told WHERE handle = ?`, `DELETE FROM reminded WHERE handle = ?`, `DELETE FROM hints WHERE handle = ?`, `DELETE FROM agent_ctl WHERE handle = ?`, `DELETE FROM group_members WHERE handle = ?`, `DELETE FROM sso_identities WHERE handle = ?`, `DELETE FROM mail_cursors WHERE handle = ?`,
 		`DELETE FROM accounts WHERE handle = ?`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q, handle); err != nil {
