@@ -19,6 +19,7 @@ assert_contains() { [[ "$1" == *"$2"* ]] && ok "содержит «$2»" || fail
 assert_not_contains() { [[ "$1" == *"$2"* ]] && fail "не должно быть «$2»" "$1" || ok "нет «$2»"; }
 assert_eq() { [ "$1" = "$2" ] && ok "$3" || fail "$3: «$1» != «$2»" "${OUT:-}"; }
 run() { set +e; OUT=$("$@" 2>&1); RC=$?; set -e; }
+limit() { if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi; }   # <секунды> <команда>; на macOS timeout'а нет
 in_dir() { local d="$1"; shift; ( cd "$d" && "$@" ); }
 
 BIN="$TOP/aixchange"; AXC="$ROOT/plugin/bin/axc"
@@ -147,6 +148,18 @@ run alice post all in-between <<< '# Успел раньше'; assert_eq "$RC" 0
 run git -C "$G" push -q origin main; assert_eq "$RC" 1 "push позади ветки"; assert_not_contains "$OUT" "отказ — "
 run git -C "$G" pull -q --rebase; assert_eq "$RC" 0 "pull --rebase"
 run git -C "$G" push -q origin main; assert_eq "$RC" 0 "повторный push"; run alice inbox; assert_contains "$OUT" "После гонки"
+
+t "git: pull --rebase со своим непосланным письмом, когда история длиннее порции have (16 коммитов)"
+local i; for i in $(seq 1 20); do
+  letter "projects/api/alice/$(date -u +%Y%m%d-%H%M%S)_bob-api_long-$i.md" bob/api @api:alice "Длинная история $i"; commit "long $i"
+done
+run git -C "$G" push -q origin main; assert_eq "$RC" 0 "push 20 писем"
+for i in 1 2 3; do
+  letter "projects/api/alice/$(date -u +%Y%m%d-%H%M%S)_bob-api_unsent-$i.md" bob/api @api:alice "Непосланное $i"; commit "unsent $i"
+  run alice post all "ahead-$i" <<< "# Ушла вперёд $i"; assert_eq "$RC" 0 "main ушёл вперёд"
+  run limit 30 git -C "$G" pull -q --rebase; assert_eq "$RC" 0 "pull --rebase, непосланных $i"
+done
+run git -C "$G" push -q origin main; assert_eq "$RC" 0 "непосланные письма ушли"; run alice inbox; assert_contains "$OUT" "Непосланное 3"
 
 t "секреты: предупреждение, но письмо принято (политика warn)"
 run alice send @api:bob key <<< $'# Ключ\nghp_abcdefghijklmnopqrstuvwxyz0123456789'; assert_eq "$RC" 0 "письмо с секретом принято"

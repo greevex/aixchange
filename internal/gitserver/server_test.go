@@ -86,6 +86,24 @@ func TestUploadPackNegotiation(t *testing.T) {
 		t.Errorf("неизвестный have: %.200q", out)
 	}
 
+	// свой непосланный коммит и общие в одной порции (git pull --rebase после «ветка ушла вперёд»): общие
+	// подтверждаются, но ready нет — значит, нет ни финального ACK, ни пакета: клиент их не ждёт
+	mixed := pkt("have "+unknown+"\n") + pkt("have "+tips[1].String()+"\n") + pkt("have "+tips[0].String()+"\n")
+	_, out = post(pkt("want "+tips[2].String()+" multi_ack_detailed no-done ofs-delta\n") + "0000" + mixed + "0000")
+	if want := pkt("ACK "+tips[1].String()+" common\n") + pkt("ACK "+tips[0].String()+" common\n") + pkt("NAK\n"); out != want {
+		t.Errorf("неизвестный have среди общих:\n%.300q\nждали %q", out, want)
+	}
+	// с done пакет уходит и при неизвестном have: финальный ACK и сразу пакет
+	_, out = post(pkt("want "+tips[2].String()+" multi_ack_detailed no-done ofs-delta\n") + "0000" + mixed + pkt("done\n"))
+	if !strings.Contains(out, pkt("ACK "+tips[0].String()+"\n")+"PACK") || strings.Contains(out, "ready") {
+		t.Errorf("неизвестный have среди общих, done: %.300q", out)
+	}
+	// multi_ack без detailed: ready в нём нет, поэтому и с no-done пакет — только после done
+	_, out = post(pkt("want "+tips[2].String()+" multi_ack no-done ofs-delta\n") + "0000" + pkt("have "+tips[1].String()+"\n") + "0000")
+	if want := pkt("ACK "+tips[1].String()+" continue\n") + pkt("NAK\n"); out != want {
+		t.Errorf("multi_ack без done: %.300q, ждали %q", out, want)
+	}
+
 	// старый клиент без capabilities: done без have → NAK и пакет
 	_, out = post(pkt("want "+tips[2].String()+" ofs-delta\n") + "0000" + pkt("done\n"))
 	if !strings.HasPrefix(out, pkt("NAK\n")) || !strings.Contains(out, "PACK") {
@@ -177,5 +195,9 @@ func TestUploadPackLimits(t *testing.T) {
 	unknown := "0123456789012345678901234567890123456789"
 	if rec := post(mux, pkt("want "+tip.String()+" multi_ack_detailed ofs-delta\n")+"0000"+pkt("have "+unknown+"\n")+"0000"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "NAK") {
 		t.Errorf("переговоры при занятом семафоре: %d %q", rec.Code, rec.Body.String())
+	}
+	// общий have рядом с неизвестным: пакета в ответе не будет — место в семафоре не нужно
+	if rec := post(mux, pkt("want "+tip.String()+" multi_ack_detailed no-done ofs-delta\n")+"0000"+pkt("have "+unknown+"\n")+pkt("have "+first.String()+"\n")+"0000"); rec.Code != 200 || strings.Contains(rec.Body.String(), "PACK") {
+		t.Errorf("переговоры с неизвестным have при занятом семафоре: %d %.200q", rec.Code, rec.Body.String())
 	}
 }

@@ -356,10 +356,14 @@ func (s *Server) uploadPack(w http.ResponseWriter, r *http.Request) {
 		haves = append(haves, h)
 		commonSet[h] = true
 	}
-	ready := multi && len(haves) > 0 && readyFor(sess.Repo, req.wants, commonSet)
-	// pack уйдёт в этом ответе: done или no-done с ready. Сборка pack'а — память и процессор, поэтому
-	// одновременных отдач не больше maxClones; лишний клиент ждёт cloneWait, потом получает 503.
-	if req.done || (noDone && ready && detailed) {
+	// ready — ровно «в этом ответе уйдёт строка ACK … ready»: только detailed, раунд без done и без have,
+	// которых у нас нет. Без done клиент ждёт pack лишь после ready; pack без него git принимает за мусор
+	// в переговорах (fetch падает без текста или виснет), поэтому pack решается по этому же признаку.
+	ready := detailed && !req.done && !gotOther && readyFor(sess.Repo, req.wants, commonSet)
+	sendPack := req.done || (noDone && ready)
+	// Сборка pack'а — память и процессор, поэтому одновременных отдач не больше maxClones; лишний клиент
+	// ждёт cloneWait, потом получает 503.
+	if sendPack {
 		if !s.acquireClone(r) {
 			w.Header().Set("Retry-After", "10")
 			http.Error(w, "aixchange: сервер занят отдачей других клонов, повтори через несколько секунд", http.StatusServiceUnavailable)
@@ -382,13 +386,13 @@ func (s *Server) uploadPack(w http.ResponseWriter, r *http.Request) {
 		last = haves[len(haves)-1].String()
 	}
 	if !req.done {
-		if detailed && ready && !gotOther {
+		if ready {
 			_ = enc.EncodeString("ACK " + last + " ready\n")
 		}
 		if len(haves) == 0 || multi {
 			_ = enc.EncodeString("NAK\n")
 		}
-		if !(noDone && ready && detailed) {
+		if !sendPack {
 			return // клиент пришлёт следующую порцию have (и done)
 		}
 		// no-done: клиенту не нужен ещё один запрос с done — подтверждаем и сразу шлём пакет
