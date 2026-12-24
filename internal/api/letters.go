@@ -43,7 +43,7 @@ func readSend(w http.ResponseWriter, r *http.Request) (hub.SendRequest, string, 
 			return req, "", false
 		}
 		body := string(raw)
-		// Готовый файл xchg (шапка + тело) — только если шапка настоящая: с to или kind. Письмо, которое просто
+		// Готовое письмо (шапка + тело) — только если шапка настоящая: с to или kind. Письмо, которое просто
 		// начинается с линии «---», — обычный текст, а не шапка (раньше его начало терялось).
 		if strings.HasPrefix(body, "---\n") || strings.HasPrefix(body, "---\r\n") {
 			if m, err := hub.ParseMessage(body); err == nil && (m.Fields["to"] != "" || m.Fields["kind"] != "" || m.Fields["from"] != "") {
@@ -233,7 +233,7 @@ type attachmentOut struct {
 	URL  string `json:"url"`
 }
 
-// attachmentList — вложения письма: файлы рядом с письмом и вложения xchg из шапки (content — текст письма).
+// attachmentList — вложения письма: файлы рядом с письмом и прежние вложения из шапки (content — текст письма).
 func (h *Handler) attachmentList(r *http.Request, sess *session, file, content string) []attachmentOut {
 	out := []attachmentOut{}
 	for _, a := range h.svc.AllAttachments(r.Context(), sess.Hub, sess.Repo, file, content) {
@@ -242,7 +242,7 @@ func (h *Handler) attachmentList(r *http.Request, sess *session, file, content s
 	return out
 }
 
-// letterContent — текст письма по строке индекса (для вложений xchg из шапки).
+// letterContent — текст письма по строке индекса (для вложений, названных в шапке).
 func letterContent(tree *object.Tree, row *store.MessageRow) string {
 	content, _, _ := hub.FileContent(tree, letterPath(row))
 	return content
@@ -647,7 +647,7 @@ func (h *Handler) reply(w http.ResponseWriter, r *http.Request, t *store.Token, 
 	if req.Title == "" && !strings.HasPrefix(strings.TrimSpace(req.Body), "# ") { // ответ без заголовка — «Re: …», а не имя файла в списках
 		req.Title = "Re: " + firstNonEmpty(row.Title, file)
 	}
-	kind := firstNonEmpty(req.Kind, "note") // ответ — сообщение, как в xchg; задачу закрывает done или done=1 здесь
+	kind := firstNonEmpty(req.Kind, "note") // ответ — сообщение; задачу закрывает done или done=1 здесь
 	done := req.Done || q.Get("done") == "1" || q.Get("done") == "true"
 	if done && row.Kind != "task" {
 		fail(w, r, 400, "закрываются только задачи, а "+file+" — сообщение", "ответь без --done: отвеченное сообщение и так считается прочитанным")

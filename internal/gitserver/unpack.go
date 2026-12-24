@@ -35,7 +35,7 @@ const (
 	readIdle        = 2 * time.Minute          // сколько ждать следующего байта тела запроса
 )
 
-// limitError — отказ по пределам: повтор не поможет, клиенту — строка «xchg: …».
+// limitError — отказ по пределам: повтор не поможет, клиенту — строка «aixchange: отказ — …».
 type limitError struct{ msg string }
 
 func (e *limitError) Error() string { return e.msg }

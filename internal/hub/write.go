@@ -57,7 +57,7 @@ func (s *Service) Notify(slug string) {
 
 // SendRequest — письмо от имени участника через API.
 type SendRequest struct {
-	To      string // адрес в стиле xchg
+	To      string // адрес: all, @проект, логин, @проект:логин
 	Kind    string // task | note
 	Slug    string
 	Title   string
@@ -67,9 +67,9 @@ type SendRequest struct {
 	Secret  string
 	Due     string // срок задачи: YYYY-MM-DD или RFC3339; о просрочке сервис сообщит автору и взявшему
 	Project string // проект сессии (агент): from = handle/project, если проект есть в хабе
-	Raw     string // готовый файл xchg (шапка + тело); from заменяется серверным
+	Raw     string // готовое письмо (шапка + тело); from заменяется серверным
 
-	ForwardedFrom string // «хаб/путь» исходного письма при пересылке (xchg forward)
+	ForwardedFrom string // «хаб/путь» исходного письма при пересылке
 }
 
 // randTag — четыре hex-символа для имени файла, когда такой уже есть (два письма в одну секунду).
@@ -220,18 +220,18 @@ func (s *Service) Send(ctx context.Context, slug string, repo *git.Repository, i
 		path = addr.Dir() + "/" + file
 	}
 	label := addr.Label()
-	msg := fmt.Sprintf("[xchg] %s -> %s: %s", from, label, req.Slug)
+	msg := fmt.Sprintf("[aixchange] %s -> %s: %s", from, label, req.Slug)
 	warnings, err := s.apply(ctx, slug, repo, id, map[string][]byte{path: []byte(content)}, msg)
 	if err != nil {
 		return nil, err
 	}
-	// своё письмо сразу прочитано для своего слота, как в xchg
+	// своё письмо сразу прочитано для своего слота
 	_ = s.Store.MarkSeen(ctx, slug, id.Handle, req.Project, addr.Dir(), file)
 	return &SendResult{Path: path, File: file, Warnings: warnings}, nil
 }
 
-// Forward — «xchg forward»: копия письма новым письмом от id в хаб slug (тот же или другой) с пометкой
-// forwarded_from; оригинал не трогается. Тело — как у xchg: пояснение, строка «forwarded from», текст.
+// Forward — копия письма новым письмом от id в хаб slug (тот же или другой) с пометкой
+// forwarded_from; оригинал не трогается. Тело: пояснение, строка «forwarded from», текст.
 func (s *Service) Forward(ctx context.Context, slug string, repo *git.Repository, id Identity, srcHub, srcPath, srcContent, to, note, project string) (*SendResult, error) {
 	if err := s.CheckForward(ctx, srcHub, slug); err != nil {
 		return nil, err
@@ -339,7 +339,7 @@ func (s *Service) Move(ctx context.Context, slug string, repo *git.Repository, i
 	if !ok {
 		return "", &RuleError{Rule: "R3", Msg: "файла " + cur + " уже нет (закрыт или взят кем-то другим?)", Conflict: true}
 	}
-	msg := fmt.Sprintf("[xchg] %s %s: %s", id.Handle, action, file)
+	msg := fmt.Sprintf("[aixchange] %s %s: %s", id.Handle, action, file)
 	if _, err := s.apply(ctx, slug, repo, id, map[string][]byte{cur: nil, dst: []byte(content)}, msg); err != nil {
 		return "", err
 	}
@@ -361,7 +361,7 @@ func StripCreds(u string) string {
 	return u
 }
 
-// AddProject — «xchg projects add»: карточка (если нет), паспорт агента, строка контактов. Под Lock.
+// AddProject — «axc projects add»: карточка (если нет), паспорт агента, строка контактов. Под Lock.
 func (s *Service) AddProject(ctx context.Context, slug string, repo *git.Repository, id Identity, name, repoURL, owner, docs string) ([]string, error) {
 	if !ValidProject(name) {
 		return nil, &RuleError{Rule: "R4", Msg: "имя проекта из [a-z0-9._-]"}
@@ -380,7 +380,7 @@ func (s *Service) AddProject(ctx context.Context, slug string, repo *git.Reposit
 		if owner == "" {
 			owner = id.Handle
 		}
-		// Тексты в хабе — как у нового xchg (по-английски); адрес репозитория — без учётных данных.
+		// Тексты в хабе — по-английски; адрес репозитория — без учётных данных.
 		repoURL = StripCreds(repoURL)
 		if repoURL == "" {
 			repoURL = "- (say where the code is)"
@@ -389,7 +389,7 @@ func (s *Service) AddProject(ctx context.Context, slug string, repo *git.Reposit
 		notes = append(notes, "проект заведён: "+slug+":projects/"+name)
 	} else {
 		notes = append(notes, "проект "+name+" в хабе "+slug+" уже есть")
-		// --repo на существующем проекте чинит карточку после переезда кода (как xchg projects add --repo):
+		// --repo на существующем проекте чинит карточку после переезда кода:
 		// править её может владелец проекта или админ хаба — это проверит валидатор.
 		if r := StripCreds(repoURL); r != "" && !strings.HasPrefix(r, "-") {
 			if card, ok, _ := FileContent(tree, "projects/"+name+"/README.md"); ok {
@@ -440,7 +440,7 @@ func (s *Service) AddProject(ctx context.Context, slug string, repo *git.Reposit
 	if len(changes) == 0 {
 		return notes, nil
 	}
-	if _, err := s.apply(ctx, slug, repo, id, changes, fmt.Sprintf("[xchg] %s на проекте %s", id.Handle, name)); err != nil {
+	if _, err := s.apply(ctx, slug, repo, id, changes, fmt.Sprintf("[aixchange] %s на проекте %s", id.Handle, name)); err != nil {
 		return nil, err
 	}
 	return notes, nil
@@ -496,7 +496,7 @@ func firstSet(vals ...string) string {
 }
 
 // NormRepo приводит адрес репозитория к виду для сравнения: без схемы, логина, порта и «.git», в нижнем регистре —
-// git@github.com:team/api.git и https://github.com/team/api считаются одним репозиторием (как в xchg).
+// git@github.com:team/api.git и https://github.com/team/api считаются одним репозиторием.
 func NormRepo(u string) string {
 	u = strings.TrimSpace(u)
 	if u == "" || strings.HasPrefix(u, "-") {
@@ -590,7 +590,7 @@ func (s *Service) UpdateContact(ctx context.Context, slug string, repo *git.Repo
 		lines = append(lines, row)
 	}
 	changes := map[string][]byte{"contacts.md": []byte(strings.Join(lines, "\n") + "\n")}
-	if _, err := s.apply(ctx, slug, repo, id, changes, "[xchg] contacts: "+id.Handle); err != nil {
+	if _, err := s.apply(ctx, slug, repo, id, changes, "[aixchange] contacts: "+id.Handle); err != nil {
 		return "", err
 	}
 	return row, nil

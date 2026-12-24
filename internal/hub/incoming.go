@@ -26,8 +26,8 @@ import (
 // опирается на объекты хаба).
 
 // ErrMoved — гонка: ветка ушла вперёд, пока push принимался. Это не отказ правил: клиент делает
-// pull --rebase и повторяет (xchg — сам), поэтому в ответе git нет префикса «xchg:».
-var ErrMoved = errors.New("ветка main ушла вперёд: git pull --rebase и повтори (xchg sync)")
+// pull --rebase и повторяет — это не отказ правил.
+var ErrMoved = errors.New("ветка main ушла вперёд: git pull --rebase и повтори")
 
 const incomingPrefix = "incoming-"
 

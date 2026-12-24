@@ -1,4 +1,4 @@
-// Package api — HTTP API поверх индекса: текст для агентов (формат xchg), JSON для программ.
+// Package api — HTTP API поверх индекса: текст для агентов, JSON для программ.
 package api
 
 import (

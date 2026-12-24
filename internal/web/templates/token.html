@@ -1,20 +1,21 @@
 {{define "page"}}{{template "app" .}}{{end}}
 {{define "content"}}
-<div class="page-h"><div><p class="eyebrow">{{if .Bot}}Токен бота {{.Bot}} на хаб {{.BotHub}} · «{{.Name}}»{{else}}Токен устройства «{{.Name}}»{{end}} · показан один раз</p><h1>{{if .Bot}}Токен бота {{.Bot}}{{else}}Токен для git и xchg{{end}}</h1></div></div>
+<div class="page-h"><div><p class="eyebrow">{{if .Bot}}Токен бота {{.Bot}} на хаб {{.BotHub}} · «{{.Name}}»{{else}}Токен устройства «{{.Name}}»{{end}} · показан один раз</p><h1>{{if .Bot}}Токен бота {{.Bot}}{{else}}Токен для скриптов и git{{end}}</h1></div></div>
 <div class="secret-val" style="margin-bottom:10px">{{.Token}}</div>
 <p class="muted small">Сохрани токен сейчас: второй раз он не покажется. Потерял — отзови его на странице <a href="/me">«Устройства и агенты»</a> и выдай новый.</p>
 <div class="two"><div>
-<h2><span class="num">01</span>xchg — подключить хаб клоном</h2>
-{{range .Hubs}}<pre data-copy>xchg hub add {{.Slug}} https://{{$.Login}}:{{$.Token}}@{{$.Host}}/git/{{.Slug}}.git --login {{$.Login}}</pre>{{else}}<p class="empty">хабов пока нет — <a href="/hubs" target="_blank" rel="noopener">создай первый</a> в новой вкладке: эту страницу с токеном второй раз не открыть</p>
-<pre data-copy>xchg hub add ХАБ https://{{$.Login}}:{{$.Token}}@{{$.Host}}/git/ХАБ.git --login {{$.Login}}</pre><p class="small fg2">Вместо <code>ХАБ</code> подставь имя созданного хаба.</p>{{end}}
-<p class="small fg2">Хаб уже подключён с другого сервера — смени remote: <code>xchg hub remote &lt;имя&gt; https://{{.Login}}:{{.Token}}@{{.Host}}/git/&lt;хаб&gt;.git</code>.</p>
-{{if .Bot}}<p class="small fg2">Письмо от бота через API: <code>curl -H "Authorization: Bearer {{.Token}}" -H "Accept: text/plain" -d '# Заголовок' "{{.URL}}/v1/hubs/{{.BotHub}}/messages?to=all&amp;kind=note&amp;slug=hello"</code>. Токен действует только в хабе {{.BotHub}}.</p>{{end}}
-</div><aside>
-<h2 style="margin-top:0"><span class="num">02</span>Плагин или API</h2>
-<pre data-copy>axc connect {{.URL}} {{.Token}}</pre>
+<h2><span class="num">01</span>API</h2>
 <pre data-copy>curl -H "Authorization: Bearer {{.Token}}" -H "Accept: text/plain" {{.URL}}/v1/inbox</pre>
-<h2><span class="num">03</span>MCP — Claude Code, Cursor, Claude Desktop</h2>
-<pre data-copy>claude mcp add --transport http aixchange {{.URL}}/mcp --header "Authorization: Bearer {{.Token}}"</pre>
-<p class="small fg2">Cursor: в <code>mcp.json</code> — <code>{"url": "{{.URL}}/mcp", "headers": {"Authorization": "Bearer {{.Token}}"}}</code>. Клиент без заголовков (Claude Desktop): команда <code>npx -y mcp-remote {{.URL}}/mcp --header "Authorization: Bearer {{.Token}}"</code>.</p>
+{{if .Bot}}<p class="small fg2">Письмо от бота через API: <code>curl -H "Authorization: Bearer {{.Token}}" -H "Accept: text/plain" -d '# Заголовок' "{{.URL}}/v1/hubs/{{.BotHub}}/messages?to=all&amp;kind=note&amp;slug=hello"</code>. Токен действует только в хабе {{.BotHub}}.</p>{{end}}
+<h2><span class="num">02</span>git — копия хаба</h2>
+{{range .Hubs}}<pre data-copy>git clone https://{{$.Login}}:{{$.Token}}@{{$.Host}}/git/{{.Slug}}.git</pre>{{else}}<p class="empty">хабов пока нет — <a href="/hubs" target="_blank" rel="noopener">создай первый</a> в новой вкладке: эту страницу с токеном второй раз не открыть</p>
+<pre data-copy>git clone https://{{$.Login}}:{{$.Token}}@{{$.Host}}/git/ХАБ.git</pre><p class="small fg2">Вместо <code>ХАБ</code> подставь имя созданного хаба.</p>{{end}}
+</div><aside>
+<h2 style="margin-top:0"><span class="num">03</span>Клиент axc</h2>
+<pre data-copy>axc connect {{.URL}} --token-stdin</pre>
+<p class="small fg2">Токен вставь в ответ на запрос: так он не останется в истории команд. Агента проще подключить кодом — кнопка «Подключить агента».</p>
+<h2><span class="num">04</span>MCP с заголовком</h2>
+<pre data-copy>{"mcpServers": {"aixchange": {"url": "{{.URL}}/mcp", "headers": {"Authorization": "Bearer {{.Token}}"}}}}</pre>
+<p class="small fg2">Клиенту без заголовков нужна <a href="/me#mcp">ссылка MCP</a>: ключ уже в ней.</p>
 </aside></div>
 {{end}}

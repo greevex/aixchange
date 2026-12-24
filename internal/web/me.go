@@ -193,7 +193,7 @@ func (h *Handler) newPair(w http.ResponseWriter, r *http.Request) {
 		"Link": h.publicURL + "/pair/" + code, "Setup": h.publicURL + "/pair/" + code + "/setup.sh", "Hub": hubSlug, "Project": project}))
 }
 
-// newToken — токен устройства для git/xchg: показывается один раз.
+// newToken — токен устройства для скриптов, API и git: показывается один раз.
 func (h *Handler) newToken(w http.ResponseWriter, r *http.Request) {
 	t := h.require(w, r)
 	if t == nil || !h.checkCSRF(w, r, t.ID) {

@@ -247,7 +247,7 @@ func checkContract(tree *object.Tree) error {
 		return rule("R2", "в хабе нет README.md с contract: %d", Contract)
 	}
 	if c := ReadmeContract(readme); c != Contract {
-		return rule("R2", "хаб: контракт %d, сервер понимает %d (xchg version)", c, Contract)
+		return rule("R2", "хаб: контракт %d, сервер понимает %d", c, Contract)
 	}
 	return nil
 }
@@ -449,7 +449,7 @@ func (v *commitValidator) checkNewMessage(ch Change, loc Loc) error {
 		return rule("R6", "from: %s, а токен принадлежит %s", m.From, v.me())
 	}
 	if p != "" && !HasProject(v.tree, p) {
-		return rule("R6", "from: %s — проекта %s нет в хабе (xchg projects add %s)", m.From, p, p)
+		return rule("R6", "from: %s — проекта %s нет в хабе (axc projects add %s)", m.From, p, p)
 	}
 	// R5: адрес = каталог
 	if m.To != loc.Label() {
@@ -457,11 +457,11 @@ func (v *commitValidator) checkNewMessage(ch Change, loc Loc) error {
 	}
 	if loc.User != "" {
 		if !v.userInContacts(loc.User) {
-			return rule("R5", "адресат %s не в книге контактов хаба (xchg who)", loc.User)
+			return rule("R5", "адресат %s не в книге контактов хаба (axc who)", loc.User)
 		}
 	}
 	if loc.Project != "" && !HasProject(v.tree, loc.Project) {
-		return rule("R5", "проекта %s нет в хабе (xchg projects add %s)", loc.Project, loc.Project)
+		return rule("R5", "проекта %s нет в хабе (axc projects add %s)", loc.Project, loc.Project)
 	}
 	// R12: секреты
 	if kind := ScanSecrets(m.Body); kind != "" {
@@ -493,7 +493,7 @@ func (v *commitValidator) userInContacts(login string) bool {
 func (v *commitValidator) checkModify(ch Change) error {
 	path := ch.Path
 	if loc, inAddr := ParsePath(path); inAddr && IsMessageFile(loc.Base) {
-		return rule("R3", "чужие письма не редактируют (%s): ответь через xchg reply", path)
+		return rule("R3", "чужие письма не редактируют (%s): ответь новым письмом (axc reply)", path)
 	} else if inAddr && IsAttachmentFile(loc.Base) {
 		return rule("R3", "вложения не правят (%s): приложи новый файл", path)
 	}
@@ -542,7 +542,7 @@ func (v *commitValidator) projectOwner(p string) string {
 		return ""
 	}
 	for _, line := range strings.Split(card, "\n") {
-		for _, key := range []string{"Owner:", "Владелец:"} { // карточки нового (английского) и старого xchg
+		for _, key := range []string{"Owner:", "Владелец:"} { // карточки на английском и старые на русском
 			if strings.HasPrefix(line, key) {
 				return strings.TrimSpace(strings.TrimPrefix(line, key))
 			}
@@ -565,7 +565,7 @@ func (v *commitValidator) checkContactsDiff(ch Change) error {
 	for _, l := range append(removed, added...) {
 		row, ok := parseContactLine(l)
 		if !ok || row.Login != v.me() {
-			return rule("R9", "в contacts.md можно править только свою строку (xchg contact); изменена: %q", strings.TrimSpace(l))
+			return rule("R9", "в contacts.md можно править только свою строку (axc contact); изменена: %q", strings.TrimSpace(l))
 		}
 	}
 	return nil
@@ -612,7 +612,7 @@ func (v *commitValidator) checkRename(ch Change) error {
 		return rule("R4", "письмо %s: %v", from.Base, err)
 	}
 	if m.Kind != "task" {
-		return rule("R7", "заметки не берут и не закрывают — их читают (xchg seen)")
+		return rule("R7", "заметки не берут и не закрывают — их читают (axc seen)")
 	}
 	// done: <dir>/<f> → <dir>/done/<f>
 	if !from.Done && to.Done && from.Dir == to.Dir {
@@ -671,5 +671,5 @@ func (v *commitValidator) checkDone(from Loc, m *Message) error {
 	case h == v.me():
 		return nil // автор отзывает
 	}
-	return rule("R8", "закрыть задачу может тот, кто её взял, адресат или автор (сначала xchg claim)")
+	return rule("R8", "закрыть задачу может тот, кто её взял, адресат или автор (сначала axc claim)")
 }

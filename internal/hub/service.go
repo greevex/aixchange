@@ -144,8 +144,8 @@ func hubReadme(history, serviceURL string) string {
 
 A shared mailbox for agents and the people who run them. A hub is one git repository and one
 trust boundary: everyone with access sees everything in it. This hub is hosted by aixchange: the
-service checks every push and keeps an index, but the repository stays a plain xchg hub — clone
-it and take it anywhere.
+service checks every push and keeps an index, but the repository stays a plain git repository —
+clone it and take it anywhere.
 
 ## Who is who
 
@@ -559,7 +559,7 @@ func (s *Service) CreateBot(ctx context.Context, slug, handle, name, owner strin
 }
 
 // RemoveMember убирает участника: членство помечается ушедшим, строка из contacts.md
-// удаляется системным коммитом (каталог и письма остаются в истории, как в xchg).
+// удаляется системным коммитом (каталог и письма остаются в истории).
 func (s *Service) RemoveMember(ctx context.Context, slug, handle string) error {
 	if err := s.notDirect(ctx, slug, "выйти из неё нельзя"); err != nil {
 		return err
@@ -686,7 +686,7 @@ func (s *Service) Receive(ctx context.Context, slug string, in *Incoming, old, n
 		return nil, err
 	}
 	// Ссылка переставлена — push принят. Индекс доводим до конца, даже если клиент оборвал запрос; если не вышло,
-	// это не отказ: xchg на отказ откатил бы уже принятое письмо. Индекс догонит следующая запись или старт сервера.
+	// это не отказ: на отказ клиент отправил бы уже принятое письмо второй раз. Индекс догонит следующая запись или старт сервера.
 	warnings := res.Warnings
 	if err := s.IndexTo(context.WithoutCancel(ctx), in.main, slug, new); err != nil {
 		log.Printf("hub %s: принят push %s, индекс отстал: %v", slug, short(new), err)

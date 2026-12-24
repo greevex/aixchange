@@ -14,7 +14,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// Вложения xchg ≥ 0.7. Клиент xchg кладёт каждый файл отдельной ссылкой refs/xchg/att/<хеш blob>: коммит
+// Вложения импортированных хабов (писались клиентом xchg). Там каждый файл отдельной ссылкой refs/xchg/att/<хеш blob>: коммит
 // без родителей, в дереве которого лежит только этот файл. Письмо ссылается на файл строкой шапки
 // «attachments: att:<хеш>/<имя> …». Обычный pull тянет только ветки, файл скачивает тот, кто его открывает
 // (xchg get — fetch одной ссылки). Сервер принимает такую ссылку созданием: файл неизменяем, хеш в имени
@@ -24,7 +24,7 @@ import (
 const AttRefPrefix = "refs/xchg/att/"
 
 // ErrNoAtt — вложения с таким хешем в хабе нет.
-var ErrNoAtt = errors.New("вложения нет в хабе: его ещё не загрузили (xchg sync у отправителя) или хеш неверен")
+var ErrNoAtt = errors.New("вложения нет в хабе: его ещё не загрузили или хеш неверен")
 
 // AttRef — ссылка на вложение из шапки письма: att:<Hash>/<Name>.
 type AttRef struct {
@@ -133,7 +133,7 @@ func attCommit(repo *git.Repository, commit plumbing.Hash, hash string) (string,
 		return "", nil, err
 	}
 	if len(c.ParentHashes) != 0 {
-		return "", nil, rule("R14", "вложение %s: коммит вложения — без родителей (xchg attach делает так сам)", hash[:8])
+		return "", nil, rule("R14", "вложение %s: коммит вложения — без родителей", hash[:8])
 	}
 	ents, err := f.readTree("вложение "+hash[:8], c.TreeHash)
 	if err != nil {

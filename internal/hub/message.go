@@ -6,19 +6,19 @@ import (
 	"time"
 )
 
-// Message — разобранный файл письма xchg.
+// Message — разобранный файл письма.
 type Message struct {
 	From, To, Kind, Date   string // Kind приведён: task или note (см. NormKind)
 	Re, Ref, ForwardedFrom string
 	Secret, Attachments    string
-	Due                    string // (+) срок задачи; xchg игнорирует
+	Due                    string // (+) срок задачи
 	Fields                 map[string]string
 	Title                  string
 	Body                   string // всё после шапки
 }
 
-// NormKind приводит вид письма к двум значениям индекса: task и note. Клиент xchg с версии 0.8 пишет
-// сообщения как kind: message; note и письмо без kind — тоже сообщения (docs/hubs.md xchg).
+// NormKind приводит вид письма к двум значениям индекса: task и note. В импортированных хабах
+// бывает kind: message; note и письмо без kind — тоже сообщения.
 func NormKind(k string) (string, bool) {
 	switch strings.TrimSpace(k) {
 	case "task":
@@ -29,12 +29,12 @@ func NormKind(k string) (string, bool) {
 	return "", false
 }
 
-// headFields — поля шапки, которые читают сервер и клиент xchg: в новом письме каждое встречается один раз.
+// headFields — поля шапки, которые читает сервер: в новом письме каждое встречается один раз.
 var headFields = map[string]bool{"from": true, "to": true, "kind": true, "date": true, "re": true, "ref": true,
 	"due": true, "secret": true, "attachments": true, "forwarded_from": true}
 
 // ParseMessage разбирает frontmatter и тело. Ошибка — только если шапки нет вовсе.
-// При повторе поля берётся первое вхождение — как у клиента xchg (он читает первую строку «^поле:»).
+// При повторе поля берётся первое вхождение.
 func ParseMessage(content string) (*Message, error) {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(content, "\n")
@@ -50,7 +50,7 @@ func ParseMessage(content string) (*Message, error) {
 		}
 		line := lines[i]
 		if j := strings.Index(line, "#"); j >= 0 && (j == 0 || line[j-1] == ' ') {
-			line = line[:j] // комментарий после поля, как в примерах xchg
+			line = line[:j] // комментарий после поля
 		}
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
@@ -91,9 +91,9 @@ func ParseMessage(content string) (*Message, error) {
 	return m, nil
 }
 
-// StrictHead проверяет шапку НОВОГО письма так, чтобы сервер и клиент xchg прочли её одинаково (R4):
+// StrictHead проверяет шапку НОВОГО письма так, чтобы её нельзя было прочесть двояко (R4):
 // границы — строки ровно «---», известные поля начинаются с первой колонки и не повторяются.
-// Иначе письмо с двумя from показывало бы серверу одного отправителя, а клиенту xchg — другого.
+// Иначе письмо с двумя from показывало бы серверу одного отправителя, а читателю клона — другого.
 func StrictHead(content string) error {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) == 0 || lines[0] != "---" {

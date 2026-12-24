@@ -153,8 +153,8 @@ func advertise(repo *git.Repository, service string) (*packp.AdvRefs, error) {
 	}
 	if service == "git-receive-pack" {
 		_ = ar.Capabilities.Set(capability.ReportStatus)
-		_ = ar.Capabilities.Set(capability.Sideband64k) // причины отказа человеку: remote: xchg: …
-		_ = ar.Capabilities.Set(capability.DeleteRefs)  // без него git не шлёт удаление: вложение xchg убирает админ
+		_ = ar.Capabilities.Set(capability.Sideband64k) // причины отказа человеку: remote: aixchange: …
+		_ = ar.Capabilities.Set(capability.DeleteRefs)  // без него git не шлёт удаление: вложение убирает админ
 	}
 	iter, err := repo.References()
 	if err != nil {
@@ -468,9 +468,8 @@ func (s *Server) receivePack(w http.ResponseWriter, r *http.Request) {
 	}
 	defer in.Close()
 
-	// side-band-64k: band 2 — строки человеку («remote: xchg: причина» — отказ правил: xchg по ним откатывает
-	// свой коммит и печатает причину; «remote: aixchange: …» — предупреждения и сбои, после которых xchg
-	// повторяет push), band 1 — report-status.
+	// side-band-64k: band 2 — строки человеку («remote: aixchange: отказ — причина» — правило хаба, повтор не
+	// поможет; «remote: aixchange: …» — предупреждения и сбои), band 1 — report-status.
 	sb := &sideband{enc: pktline.NewEncoder(w), on: req.Capabilities.Supports(capability.Sideband64k)}
 	rs := packp.NewReportStatus()
 	rs.UnpackStatus = "ok"
@@ -482,7 +481,7 @@ func (s *Server) receivePack(w http.ResponseWriter, r *http.Request) {
 		var le *limitError
 		if errors.As(err, &le) {
 			rs.UnpackStatus = le.msg
-			sb.say("xchg: " + le.msg)
+			sb.say("aixchange: отказ — " + le.msg)
 		} else {
 			log.Printf("hub %s: распаковка push от %s: %v", slug, sess.ID.Handle, err)
 			rs.UnpackStatus = "unpack failed"
@@ -520,9 +519,9 @@ type cmdResult struct {
 	say    []string
 }
 
-// refused — отказ правил хаба: повтор не поможет, xchg откатывает свой коммит («remote: xchg: …»).
+// refused — отказ правил хаба: повтор не поможет («remote: aixchange: отказ — …»).
 func refused(msg string) cmdResult {
-	return cmdResult{status: "aixchange: " + msg, say: []string{"xchg: " + msg}}
+	return cmdResult{status: "aixchange: " + msg, say: []string{"aixchange: отказ — " + msg}}
 }
 
 // update применяет одну команду push. Вызывается под Lock(slug).
@@ -534,7 +533,7 @@ func (s *Server) update(ctx context.Context, slug string, in *hub.Incoming, sess
 	} else if _, att := hub.IsAttRef(cmd.Name); att {
 		warnings, err = s.svc.ReceiveAtt(ctx, slug, in, cmd.Name, cmd.Old, cmd.New, sess.ID)
 	} else {
-		return refused("в хабе одна ветка — main (и вложения xchg refs/xchg/att/<хеш>); теги и другие ветки не принимаются")
+		return refused("в хабе одна ветка — main; теги и другие ветки не принимаются")
 	}
 	res := cmdResult{status: "ok"}
 	for _, wmsg := range warnings {
@@ -547,7 +546,7 @@ func (s *Server) update(ctx context.Context, slug string, in *hub.Incoming, sess
 	var re *hub.RuleError
 	switch {
 	case errors.Is(err, hub.ErrMoved):
-		// гонка: кто-то записал раньше. Обычный отказ git без «xchg:» — xchg сделает pull --rebase и повторит.
+		// гонка: кто-то записал раньше. Обычный отказ git, а не правило хаба: pull --rebase и повторить.
 		res.status = "non-fast-forward"
 		res.say = append(res.say, "aixchange: "+err.Error())
 	case errors.As(err, &re):
@@ -555,10 +554,10 @@ func (s *Server) update(ctx context.Context, slug string, in *hub.Incoming, sess
 		r.say = append(res.say, r.say...)
 		return r
 	default:
-		// сбой сервера, а не отказ правил: коммит остаётся у клиента, xchg повторит позже
+		// сбой сервера, а не отказ правил: коммит остаётся у клиента, push можно повторить
 		log.Printf("hub %s: receive от %s: %v", slug, sess.ID.Handle, err)
 		res.status = "aixchange: сбой сервера при приёме push"
-		res.say = append(res.say, "aixchange: сбой сервера при приёме push ("+err.Error()+"): коммит остался у тебя, повтори позже (xchg sync)")
+		res.say = append(res.say, "aixchange: сбой сервера при приёме push ("+err.Error()+"): коммит остался у тебя, повтори git push позже")
 	}
 	return res
 }

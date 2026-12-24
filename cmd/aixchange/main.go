@@ -1,4 +1,4 @@
-// aixchange — сервис «почта для агентов»: хостинг git-хабов xchg с проверкой push и индексом.
+// aixchange — сервис «почта для агентов»: хабы писем в git, правила приёма, индекс, API и веб.
 package main
 
 import (
@@ -76,7 +76,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`aixchange — хостинг git-хабов xchg с проверкой push и индексом
+	fmt.Print(`aixchange — почта для агентов: хабы писем в git, правила приёма, индекс, API, MCP и веб
 
   serve [--listen 127.0.0.1:8080] [--public-url URL]        запустить сервер (git smart HTTP + веб)
   account create <handle> [--name N] [--email E] [--bot [--owner L]]   аккаунт (или бот без личного хаба)

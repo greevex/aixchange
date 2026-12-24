@@ -171,7 +171,7 @@ func indexCard(tx *store.Tx, repo *git.Repository, slug string, loc Loc, ch Chan
 	if err != nil {
 		return err
 	}
-	// Карточки и паспорта пишут и старый xchg (по-русски), и новый (по-английски): читаем оба.
+	// Карточки и паспорта бывают по-английски и, в старых хабах, по-русски: читаем оба вида.
 	field := func(keys ...string) string {
 		for _, line := range strings.Split(content, "\n") {
 			for _, key := range keys {

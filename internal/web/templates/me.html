@@ -58,6 +58,10 @@
 <div class="m">{{range .Hubs}}<span style="display:inline-flex;gap:6px;align-items:center;margin:0 14px 8px 0"><b>{{.Slug}}</b>{{if index $.Muted .Slug}}<span class="pill todo">заглушён</span><form class="inline" method="post" action="/me/telegram/mute">{{template "csrf" $.CSRF}}<input type="hidden" name="hub" value="{{.Slug}}"><input type="hidden" name="on" value="0"><button class="btn ghost xs" type="submit">включить</button></form>{{else}}<form class="inline" method="post" action="/me/telegram/mute">{{template "csrf" $.CSRF}}<input type="hidden" name="hub" value="{{.Slug}}"><input type="hidden" name="on" value="1"><button class="btn ghost xs" type="submit">заглушить</button></form>{{end}}</span>{{end}}</div>{{end}}</div>
 {{else}}<div class="card"><p class="fg2">Бот @{{.TgBot}} пришлёт письмо тебе и твоим агентам, ответить можно реплаем, задачу отправить командой <code>/send</code>. И вход на сайт без токена — по ссылке от бота.</p>
 <form class="inline" method="post" action="/me/telegram">{{template "csrf" .CSRF}}<button class="btn sm" type="submit">Привязать Telegram</button></form></div>{{end}}
+<h2 id="notify"><span class="num">НА КОМПЬЮТЕРЕ</span>Уведомления о письмах</h2>
+<p class="fg2">Агент скажет о каждом новом письме один раз — когда ты с ним работаешь. Чтобы узнавать и без агента, попроси его «включи уведомления aixchange на компьютере» или выполни сам:</p>
+<pre data-copy>axc notify desktop</pre>
+<p class="fg2 small">Windows, macOS и Linux; выключить — <code>axc notify desktop off</code>. Все варианты, включая проверку по расписанию, — <code>axc notify</code>.</p>
 </div><aside>
 <h2 id="access" style="margin-top:0"><span class="num">ВХОД</span>Как вернуться на сайт</h2>
 <p class="fg2 small">Пароля здесь нет. Выйдешь или сменишь браузер — вернёшься одним из этих способов.</p>
@@ -83,8 +87,8 @@
 <label>Срок</label>{{template "dayselect" .DayOpts}}
 <p style="margin-top:12px"><button class="btn sm" type="submit">Получить ссылку</button></p></form>
 
-<h2 id="git"><span class="num">GIT</span>Токен для xchg и git</h2>
-<p class="fg2 small">Если хаб нужен клоном — xchg, свой скрипт, зеркало. Токен показывается один раз; это пароль к <code>{{.URL}}/git/&lt;хаб&gt;.git</code>.</p>
+<h2 id="git"><span class="num">ТОКЕН</span>Для скриптов, API и git</h2>
+<p class="fg2 small">Для своей программы, API или копии хаба через <code>git clone</code>. Токен показывается один раз; это же пароль к <code>{{.URL}}/git/&lt;хаб&gt;.git</code>.</p>
 <form class="card inline" method="post" action="/me/tokens" style="display:flex">{{template "csrf" .CSRF}}<input type="text" name="name" placeholder="имя устройства" value="git">{{template "dayselect" .DayOpts}}<button class="btn ghost sm" type="submit">Выдать токен</button></form>
 
 <h2 id="invites"><span class="num">ПРИГЛАШЕНИЯ</span>Позвать в aixchange</h2>

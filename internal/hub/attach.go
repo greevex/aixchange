@@ -11,7 +11,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// Вложение — файл не-.md рядом с письмом: <письмо без .md>~<имя>. xchg такие файлы не читает (contract 6:
+// Вложение — файл не-.md рядом с письмом: <письмо без .md>~<имя>. письмом считается только .md (contract 6:
 // в каталогах адресов он смотрит только *.md), сайт, API и axc — показывают и отдают. В done/ вложения не
 // переезжают: они ищутся в каталоге адреса по имени письма. Удалить нельзя (R3), как и всё в хабе.
 const (
@@ -59,7 +59,7 @@ func SplitAttachment(base string) (letter, name string, ok bool) {
 }
 
 // SafeAttachmentName приводит имя файла к [A-Za-z0-9._-]: путь отбрасывается, пробелы → «_», прочее
-// выкидывается, .md → .md.txt (иначе xchg примет файл за письмо), не длиннее 80 символов.
+// выкидывается, .md → .md.txt (иначе файл приняли бы за письмо), не длиннее 80 символов.
 func SafeAttachmentName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	name = name[strings.LastIndexAny(name, "/\\")+1:]
@@ -197,7 +197,7 @@ func (s *Service) BackfillAttachments(ctx context.Context, slug string) (int, er
 	return n, err
 }
 
-// XchgAttachments — вложения в формате xchg ≥ 0.7: поле attachments: в шапке письма ссылается на
+// XchgAttachments — вложения импортированных писем: поле attachments: в шапке письма ссылается на
 // refs/xchg/att/<хеш>. Ещё не загруженные (ссылки нет) пропускаются. Path у таких вложений — «att:<хеш>».
 func XchgAttachments(repo *git.Repository, content string) []Attachment {
 	m, err := ParseMessage(content)
@@ -218,7 +218,7 @@ func XchgAttachments(repo *git.Repository, content string) []Attachment {
 	return out
 }
 
-// ReadAttachment — содержимое вложения: файл рядом с письмом (путь в дереве) или вложение xchg (att:<хеш>).
+// ReadAttachment — содержимое вложения: файл рядом с письмом (путь в дереве) или вложение из шапки (att:<хеш>).
 func ReadAttachment(repo *git.Repository, tree *object.Tree, a Attachment) (string, bool) {
 	if h, ok := strings.CutPrefix(a.Path, "att:"); ok {
 		_, _, read, err := AttBlob(repo, h)
@@ -237,7 +237,7 @@ func ReadAttachment(repo *git.Repository, tree *object.Tree, a Attachment) (stri
 	return content, ok
 }
 
-// AllAttachments — вложения письма обоих видов: файлы рядом с письмом (по индексу) и вложения xchg из шапки.
+// AllAttachments — вложения письма обоих видов: файлы рядом с письмом (по индексу) и названные в шапке.
 func (s *Service) AllAttachments(ctx context.Context, slug string, repo *git.Repository, file, content string) []Attachment {
 	out := s.LetterAttachments(ctx, slug, file)
 	seen := map[string]bool{}

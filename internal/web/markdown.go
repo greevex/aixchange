@@ -78,7 +78,7 @@ func (htmlAsText) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	})
 }
 
-// reLetterFile — имя файла письма xchg: 20260930-150251_pronchev-lapantier_slug.md.
+// reLetterFile — имя файла письма: 20260930-150251_pronchev-lapantier_slug.md.
 var reLetterFile = regexp.MustCompile(`\d{8}-\d{6}_[A-Za-z0-9._-]+\.md`)
 
 // renderMarkdown — markdown тела письма в безопасный HTML.

@@ -1,4 +1,4 @@
-// Package hub описывает раскладку хаба xchg (contract 6) и всё, что сервис
+// Package hub описывает раскладку хаба (contract 6) и всё, что сервис
 // делает с репозиторием хаба: разбор писем, проверка push, индексация.
 package hub
 
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Contract — версия раскладки xchg, которую понимает сервер.
+// Contract — версия раскладки хаба, которую понимает сервер.
 const Contract = 6
 
 var (
@@ -20,7 +20,7 @@ var (
 // Зарезервированные имена: не могут быть логином или проектом.
 var reserved = map[string]bool{"done": true, "me": true, "all": true, "README.md": true, "login": true}
 
-// Имена устройств Windows: каталог с таким именем ломает checkout у клиента xchg на Windows.
+// Имена устройств Windows: каталог с таким именем ломает checkout у клона на Windows.
 var reservedWin = map[string]bool{"con": true, "prn": true, "aux": true, "nul": true,
 	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true, "com6": true, "com7": true, "com8": true, "com9": true,
 	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true}
@@ -45,10 +45,10 @@ func safeDirName(s string) bool {
 	return !reservedWin[l]
 }
 
-// ValidName — логин по правилам xchg (и имя хаба).
+// ValidName — логин (и имя хаба).
 func ValidName(s string) bool { return reName.MatchString(s) && !reserved[s] && safeDirName(s) }
 
-// ValidProject — имя проекта (оно же имя агента) по правилам xchg.
+// ValidProject — имя проекта (оно же имя агента).
 func ValidProject(s string) bool { return reProject.MatchString(s) && !reserved[s] && safeDirName(s) }
 
 // DirKind — уровень адреса.
@@ -205,10 +205,10 @@ func parseContactLine(line string) (ContactRow, bool) {
 	return row, true
 }
 
-// ContactsHeader — шапка contacts.md, как её создаёт xchg.
+// ContactsHeader — шапка contacts.md.
 const ContactsHeader = "# Contacts\n\n| login | name | aliases | contact |\n|---|---|---|---|\n"
 
-// ContactLine — строка контакта в формате xchg. Разделитель ячеек и переводы строк из значений убираются:
+// ContactLine — строка контакта. Разделитель ячеек и переводы строк из значений убираются:
 // иначе именем можно дописать в книгу чужую строку.
 func ContactLine(login, name, aliases, contact string) string {
 	clean := func(v string) string {

@@ -187,7 +187,7 @@ func (p pushResult) ok() bool {
 
 func (p pushResult) refusedByHub() bool {
 	for _, s := range p.say {
-		if strings.HasPrefix(s, "xchg: ") {
+		if strings.HasPrefix(s, "aixchange: отказ — ") {
 			return true
 		}
 	}
@@ -341,7 +341,7 @@ func TestReceivePackAccepts(t *testing.T) {
 	}
 }
 
-// Симлинк, gitlink, висячие tree и blob, имя с «/», «.git» — отказ правил («xchg: …»), ссылка на месте,
+// Симлинк, gitlink, висячие tree и blob, имя с «/», «.git» — отказ правил («aixchange: отказ — …»), ссылка на месте,
 // в objects/ хаба ничего не прибавилось.
 func TestReceivePackRefusesBadTrees(t *testing.T) {
 	e := newPushEnv(t)
@@ -501,7 +501,7 @@ func TestCapReader(t *testing.T) {
 	}
 }
 
-// Гонка: ветка ушла вперёд, пока push шёл, — обычный отказ git без «xchg:» (клиент сделает pull --rebase и
+// Гонка: ветка ушла вперёд, пока push шёл, — обычный отказ git без причины сервера (клиент сделает pull --rebase и
 // повторит), а не отказ правил.
 func TestReceivePackRace(t *testing.T) {
 	e := newPushEnv(t)
@@ -518,7 +518,7 @@ func TestReceivePackRace(t *testing.T) {
 	moved := e.tip()
 	res := e.push(old, c, e.packOf(cl, e.fresh(cl)))
 	if res.ok() || res.refusedByHub() || len(res.status) < 2 || res.status[1] != "ng refs/heads/main non-fast-forward" {
-		t.Fatalf("гонка должна быть non-fast-forward без «xchg:»: %v", res)
+		t.Fatalf("гонка должна быть non-fast-forward без отказа правил: %v", res)
 	}
 	if e.tip() != moved {
 		t.Fatal("main сдвинут")
@@ -603,7 +603,7 @@ func (e *pushEnv) pushCmds(pack []byte, cmds ...[3]string) pushResult {
 func attRef(blob plumbing.Hash) string { return hub.AttRefPrefix + blob.String() }
 
 // Вложения xchg (refs/xchg/att/<хеш blob>): создание принимается и объявляется для fetch, повтор того же файла —
-// успех без изменений; подмена хеша, два файла, коммит с родителем, больше лимита, удаление — отказ «xchg:»
+// успех без изменений; подмена хеша, два файла, коммит с родителем, больше лимита, удаление — отказ правил
 // без следов в хабе; ссылка вложения и письмо с attachments: в одном push.
 func TestReceivePackAttachments(t *testing.T) {
 	e := newPushEnv(t)

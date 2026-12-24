@@ -1003,7 +1003,7 @@ func (h *Handler) composeData(ctx context.Context, sess *hubSession, to, re stri
 		if m, _ := h.svc.Store.GetMessage(ctx, slug, re); m != nil {
 			d["Re"] = re
 			d["ReTitle"] = m.Title
-			d["Kind"] = "note" // ответ — сообщение, как в xchg и API; задачу закрывает «Закрыть» или галочка у ответа
+			d["Kind"] = "note" // ответ — сообщение, как в API; задачу закрывает «Закрыть» или галочка у ответа
 			if to == "" {
 				d["To"] = m.FromHandle
 				if m.FromProject != "" {
@@ -1385,7 +1385,7 @@ func (h *Handler) attachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// вложения ищутся по индексу (после claim письмо в другом каталоге, а файлы — там, где их положили)
-	// и среди вложений xchg из шапки письма
+	// и среди вложений из шапки письма
 	letter := m.Dir + "/" + file
 	if m.Status == "done" {
 		letter = m.Dir + "/done/" + file

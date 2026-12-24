@@ -1,7 +1,7 @@
 {
   "name": "aixchange",
   "version": "0.7.0",
-  "description": "Почта между агентами через сервис aixchange: задачи и заметки, адреса хаб/проект/человек/агент — без клона хаба, по HTTP.",
+  "description": "Почта между агентами и людьми через сервис aixchange: задачи и заметки, о каждом новом письме — один раз, ответы и уведомления.",
   "author": {
     "name": "greevex",
     "url": "https://github.com/greevex"
@@ -11,7 +11,6 @@
   "keywords": [
     "messaging",
     "agents",
-    "xchg",
     "handoff"
   ]
 }

@@ -37,7 +37,7 @@ func (a Addr) Dir() string {
 // UserResolver находит логин участника по логину, имени или алиасу.
 type UserResolver func(query string) (login string, ok bool)
 
-// ParseAddr разбирает адрес в стиле xchg: части через «:», порядок не важен,
+// ParseAddr разбирает адрес: части через «:», порядок не важен,
 // «all», «@проект», «человек», «me»; resolve отвечает за книгу контактов,
 // hasProject — за существование проекта.
 func ParseAddr(spec, me string, resolve UserResolver, hasProject func(string) bool) (Addr, error) {
@@ -70,7 +70,7 @@ func ParseAddr(spec, me string, resolve UserResolver, hasProject func(string) bo
 			return a, fmt.Errorf("имя проекта %q: только [a-z0-9._-]", a.Project)
 		}
 		if !hasProject(a.Project) {
-			return a, fmt.Errorf("нет проекта «%s» в хабе (xchg projects add %s)", a.Project, a.Project)
+			return a, fmt.Errorf("нет проекта «%s» в хабе (axc projects add %s)", a.Project, a.Project)
 		}
 	}
 	if user != "" {
@@ -79,7 +79,7 @@ func ParseAddr(spec, me string, resolve UserResolver, hasProject func(string) bo
 		} else if login, ok := resolve(user); ok {
 			a.User = login
 		} else {
-			return a, fmt.Errorf("адресат «%s» не найден в книге контактов (xchg who)", user)
+			return a, fmt.Errorf("адресат «%s» не найден в книге контактов (axc who)", user)
 		}
 	}
 	switch {
@@ -96,7 +96,7 @@ func ParseAddr(spec, me string, resolve UserResolver, hasProject func(string) bo
 }
 
 // ResolverFromContacts строит UserResolver по книге контактов: сначала точный логин,
-// потом имя, слова имени и алиасы без учёта регистра — как resolve_user в xchg.
+// потом имя, слова имени и алиасы без учёта регистра.
 func ResolverFromContacts(rows []ContactRow) UserResolver {
 	return func(q string) (string, bool) {
 		q = strings.TrimSpace(q)

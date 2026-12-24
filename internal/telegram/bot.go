@@ -476,7 +476,7 @@ func (b *Bot) SendTo(ctx context.Context, handle, text string) error {
 
 // --- подписи --------------------------------------------------------------------------------------
 
-// isNote — заметка: note у xchg до 0.8, message у xchg 0.8 и новее, пусто — вид не указан.
+// isNote — заметка: note, message в импортированных хабах, пусто — вид не указан.
 func isNote(kind string) bool { return kind == "note" || kind == "message" || kind == "" }
 
 // sender — отправитель для человека: «alice», а письмо от агента — «alice · агент api».

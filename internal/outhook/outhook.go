@@ -263,7 +263,7 @@ func Envelope(publicURL string, o *store.Outhook, ev store.Event) Delivery {
 		dl.URL = publicURL + "/h/" + url.PathEscape(ev.Hub) + "/m/" + url.PathEscape(ev.File)
 	}
 	title := p["title"]
-	kind := map[string]string{"task": "задача", "note": "заметка", "message": "заметка"}[p["kind"]] // message — имя заметки у xchg 0.8 и новее
+	kind := map[string]string{"task": "задача", "note": "заметка", "message": "заметка"}[p["kind"]] // message — заметка в импортированных хабах
 	switch ev.Type {
 	case "message.created":
 		dl.Text = fmt.Sprintf("%s: %s → %s · %s «%s»", ev.Hub, p["from"], p["to"], kind, title)

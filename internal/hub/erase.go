@@ -265,7 +265,7 @@ func (e *eraser) history(commits []*object.Commit) (map[plumbing.Hash]plumbing.H
 	return moved, nil
 }
 
-// orphanAtts — ссылки вложений xchg удалённого письма, на которые не ссылается ни одно другое письмо хаба.
+// orphanAtts — ссылки вложений refs/xchg/att удалённого письма, на которые не ссылается ни одно другое письмо хаба.
 func (s *Service) orphanAtts(repo *git.Repository, tip plumbing.Hash, content string) []*plumbing.Reference {
 	m, err := ParseMessage(content)
 	if err != nil {

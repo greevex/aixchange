@@ -97,7 +97,7 @@ func DirExists(tree *object.Tree, dir string) bool {
 	return err == nil
 }
 
-// HasProject — проект заведён: есть карточка projects/<p>/README.md (как xchg projects add).
+// HasProject — проект заведён: есть карточка projects/<p>/README.md.
 // Проверять каталог нельзя: его создаёт и само письмо в очередь проекта.
 func HasProject(tree *object.Tree, p string) bool {
 	_, ok, err := FileContent(tree, "projects/"+p+"/README.md")

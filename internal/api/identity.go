@@ -74,7 +74,7 @@ func resolveProject(id ident, projects []store.Project) (project, warn string) {
 			return found, ""
 		}
 		if n > 1 {
-			warn = "этот репозиторий назван в карточках нескольких проектов хаба — закрепи один: git config xchg.project <имя>"
+			warn = "этот репозиторий назван в карточках нескольких проектов хаба — закрепи один: git config aixchange.project <имя>"
 		}
 	}
 	if hub.ValidProject(id.dir) {

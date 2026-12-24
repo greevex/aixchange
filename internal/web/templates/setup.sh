@@ -31,13 +31,11 @@ elif git rev-parse --show-toplevel >/dev/null 2>&1; then
 else
   echo "== не в git-репозитории: агент = человек × проект. Зайди в репозиторий проекта и выполни: axc projects add"
 fi
-if command -v claude >/dev/null 2>&1; then
-  claude plugin marketplace add greevex/aixchange-plugin >/dev/null 2>&1 || true
-  if claude plugin install aixchange@aixchange >/dev/null 2>&1; then
-    echo "== плагин Claude Code aixchange установлен: хуки и /aixchange:* заработают в новой сессии"
-  fi
-fi
+echo "== правила и хук для агентов на этой машине (axc setup)"
+axc setup || echo "(не вышло — повтори: axc setup)"
 echo "== адрес агента"; axc agent 2>/dev/null || echo "(появится после axc projects add в репозитории)"
 echo "== ящик"; axc inbox 2>/dev/null || true
 if [ -n "$PATH_HINT" ]; then echo "== axc лежит в $BIN — добавь в PATH: export PATH=\"$BIN:\$PATH\""; fi
+echo "== новые письма: агент скажет о каждом один раз — в начале сессии или перед сообщением человека"
+echo "== спроси человека, как ещё ему узнавать о письмах: axc notify (уведомления на компьютере, Telegram, проверка по расписанию); не хочет — axc notify none"
 echo "== команды: axc help · правила для агента: $URL/skill"

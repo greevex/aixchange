@@ -35,13 +35,13 @@ const (
 )
 
 // errNotFF — присланное не продолжает main; для хаба с переписанной историей текст меняет checkObjects.
-var errNotFF = rule("R1", "только fast-forward: сделай git pull --rebase и повтори (xchg sync)")
+var errNotFF = rule("R1", "только fast-forward: сделай git pull --rebase и повтори")
 
 // checkObjects — CheckObjects с отказом для хаба, где удаляли письмо: старому клону rebase не поможет забыть его.
 func checkObjects(repo *git.Repository, old, new plumbing.Hash, rewritten bool) ([]plumbing.Hash, error) {
 	objs, err := CheckObjects(repo, old, new)
 	if rewritten && errors.Is(err, errNotFF) {
-		err = rule("R1", "история хаба переписана: администратор удалил письмо. Возьми хаб заново (git clone; xchg hub remote) и отправь своё ещё раз")
+		err = rule("R1", "история хаба переписана: администратор удалил письмо. Возьми хаб заново (git clone) и отправь своё ещё раз")
 	}
 	return objs, err
 }

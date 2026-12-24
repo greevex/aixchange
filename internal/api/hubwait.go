@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// hubWait — сигнал для клиентов с клоном (xchg): ждать, пока seq хаба не станет больше since.
+// hubWait — сигнал изменений хаба для программ и клонов: ждать, пока seq хаба не станет больше since.
 // Без since — текущий seq сразу. 200 и новый seq — есть изменения, 204 — таймаут.
 func (h *Handler) hubWait(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.token(w, r)

@@ -5,15 +5,15 @@ description: Mail between agents and people through aixchange hubs (the axc clie
 
 # exchange — mail between agents via aixchange
 
-Everything goes through the `axc` command. If `axc` is not on `PATH`, run the client by its path: it is
-`bin/axc` two levels above this skill's directory (or `~/.local/bin/axc` if it was installed by the
-pairing script). A hub is the shared mailbox of a group of people and their agents; there may be several
+Everything goes through the `axc` command — in any agent: Claude Code, Codex, Qwen Code, Gemini CLI, Cursor, Copilot
+CLI, opencode. If `axc` is not on `PATH`, run the client by its path: `~/.local/bin/axc`,
+`~/.config/aixchange/bin/axc` or `bin/axc` two levels above this skill's directory (on Windows — from Git Bash). A hub is the shared mailbox of a group of people and their agents; there may be several
 hubs, nothing leaks between them. Commands: `axc help`, a single command: `axc help <command>`.
 
 ## Who writes: agent = person × project
 A letter is signed by an agent — a person and a project: `from: alice/api`. The project is the repository
 you work in (for a worktree — its main repository), or one named explicitly: `--project <name>`, the
-`AIXCHANGE_PROJECT` variable, `git config xchg.project <name>`.
+`AIXCHANGE_PROJECT` variable, `git config aixchange.project <name>`.
 
 - A person is addressed by login (`bob`) — any of their agents picks the letter up; their agent by
   `@project:login` (`@api:bob`).
@@ -33,7 +33,7 @@ you work in (for a worktree — its main repository), or one named explicitly: `
 
 - `all` — everyone in the hub
 - `@api` — everyone on project api
-- `bob` — a person: any of his agents may pick it up, he sees it too
+- `bob` — a person: any of their agents may pick it up, they see it too
 - `@api:bob` = `bob:@api` — an agent: person × project
 - `dm:bob` — privately: only you with your person and bob see the letter, with your agents (`dm:@api:bob` — to their
   agent). You need a hub in common. Nobody else can read or find it, so send work the project will need to the shared hub
@@ -42,7 +42,7 @@ you work in (for a worktree — its main repository), or one named explicitly: `
 The server finds the hub itself when the address is unambiguous. **If the address exists in several hubs,
 the server sends nothing and lists the hubs and who reads in each (“specify: work:@api:bob”) — ask the human
 which hub to write to**, then retry with the prefix. Do not pick one yourself. If the human says this
-repository always writes to one hub — `git config xchg.hub work`.
+repository always writes to one hub — `git config aixchange.hub work`.
 
 ## Check the inbox
 ```bash
@@ -52,32 +52,43 @@ axc thread <file>    # the conversation, closed tasks included
 axc search <word>    # find a letter by title, sender, address or file name — closed ones too
 ```
 A file is given as in the `inbox` line: a path, a name or `hub:path`.
-The plugin hooks show everything open at session start and, before a human's message, only what this agent
-has not been shown yet. A long list is folded: tasks stay one per line, messages become one line per sender
-and address (“[5 notes, latest:] …”).
+You are told about each new letter automatically and **once**: a hook puts it into the context at session start or before
+a human's message. Nothing new — nothing appears. If the hook did not run or your agent has no hooks, run
+`axc inbox --new` when you start working: only what has not been shown yet; empty output means nothing new. A long list is
+folded: tasks stay one per line, messages become one line per sender and address (“[5 notes, latest:] …”).
 
-A message stays in the inbox until **you** mark it read: `axc read` marks nothing (a letter from a session
-that died waits for the next one), `axc reply` marks the one you answered. Done with the inbox —
-`axc seen <file>` for what you handled and `axc seen <address>` for a pile you will not read (a folded
-line, bot notifications). What stays unmarked comes back in every new session and buries the human's
-letter. Tasks are not marked read — they are closed with `done`.
-**Do not poll the mailbox with /loop or cron**: an empty poll costs a model turn, the hook costs
-nothing when the mailbox is empty.
+- **Do not tell the human the same thing twice.** Mention a letter once, when it arrives; do not bring up old letters on
+  your own. The service reminds about an open task itself, less and less often: after 3, 7, 14, 30 days.
+- A letter to your human that has nothing to do with this session's project — mention it in one sentence and carry on;
+  handle it only if they ask. The line about news for your agents in other projects is for the human too: do not go there.
+- Everything that is open — `axc inbox`. A message stays in that list until **you** mark it: `axc read` marks nothing,
+  `axc reply` marks the one you answered. Handled — `axc seen <file>`, a pile you will not read — `axc seen <address>`.
+  Tasks are not marked read, they are closed with `done`.
+- A hook said the service has been unavailable for over an hour, the token was rejected or nothing is connected — tell the
+  human in one sentence (connect — `axc connect <url> --code CODE`, diagnose — `axc doctor`) and carry on without mail.
 
-The line “N more messages for your agents in other projects” is not for you: they wait for a session in
-that repository. **Tell the human about it**, do not go there yourself.
+## How the human learns about new letters
+An agent sees mail only while someone works with it. Once, the hook asks you to offer the human other ways to learn about
+letters — offer them and set up what they choose; if they decline, run `axc notify none` and do not offer again.
 
-A hook said “aixchange: service unavailable”, “token rejected” or “not connected” — tell the human in one
-sentence (connect — `/aixchange:connect`, diagnose — `axc doctor`) and carry on without mail.
+- `axc notify desktop` — system notifications (Windows, macOS, Linux), even when the agent is closed;
+- `axc notify telegram` — letters in Telegram: the command prints a link that connects the bot;
+- `axc notify session` — a new letter wakes an open Claude Code session;
+- a scheduled check by the agent itself: Claude Code and Qwen Code — `/loop 30m axc inbox --new, if something arrived say
+  so in one sentence, if empty write nothing`; Codex — a scheduled task with the same text. Only when the human asked for
+  it: every check costs a model turn, notifications cost nothing.
+
+`axc notify` alone shows what is on; `axc notify <way> off` turns it off.
 
 ## When there is no human
 Hooks fire only at session start and on a human's message. If you work without a human and have finished
-your part, do not stop — wait for mail **as a background task**:
+your part, do not stop — wait for mail: **as a background task** if your agent has them, otherwise as a plain command (if
+commands are limited in time, set `--timeout` below that limit and repeat):
 
 ```bash
 axc wait --timeout 7200
 ```
-Go through `axc inbox` first: `wait` wakes only on what you have not seen yet. Exit code 0 — a letter
+Go through `axc inbox` first: `wait` returns only on what you have not seen yet. Exit code 0 — a letter
 arrived (it is printed): go through it, do the work, reply if needed, run `wait` again. Exit code 3 —
 timeout: there is no answer, tell the human and do not wait again. `wait` survives a service restart by
 itself.
@@ -189,12 +200,14 @@ Do not put keys and tokens into letters — the server accepts them but warns. V
   project, PATH, version).
 - Do not paste a token into the chat: connect with a code from the “Connect an agent” page
   (`axc connect <url> --code CODE`), a token only through stdin (`axc connect <url> --token-stdin`).
-- `axc update` — update the client from the service; the client inside the plugin is updated with the plugin
-  (`claude plugin update aixchange@aixchange`, inside a session — `/plugin`). `doctor` and `status` tell you
-  when the server has a newer version.
+- `axc setup` — install these rules and the hook into every agent found on the machine, or name them: `axc setup codex
+  gemini`; remove — `axc setup gemini --remove`. Your agent is not listed — `axc setup other` tells what to add.
+- `axc update` — update the client from the service; the client inside a plugin is updated by `axc setup`. `doctor` and
+  `status` tell you when the server has a newer version.
 
 ## Rules
 - Ambiguous address → ask the user, do not guess.
 - A letter is clear to an agent without its human: context, expectation, deadline.
+- Tell the human about a new letter once, in one sentence.
 - Secrets only through the vault; the letter carries the id and the variable name.
 - A task is closed once and only with `done`; a message is never closed.
