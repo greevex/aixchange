@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -31,6 +32,11 @@ func Open(path string) (*Store, error) {
 		journal = "delete"
 	}
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(%s)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(normal)&_pragma=secure_delete(1)", path, journal)
+	// Блокировки между процессами (serve и команды CLI на одних данных): в WSL1 и на части сетевых ФС fcntl их не держит,
+	// и база теряет записи. Там — AIXCHANGE_SQLITE_VFS=unix-dotfile (замок каталогом рядом с базой, без WAL).
+	if vfs := os.Getenv("AIXCHANGE_SQLITE_VFS"); vfs != "" {
+		dsn += "&vfs=" + url.QueryEscape(vfs)
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

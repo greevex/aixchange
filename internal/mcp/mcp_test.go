@@ -228,6 +228,11 @@ func TestToolsProxy(t *testing.T) {
 	if text, _ := toolText(t, body); text != "ящик пуст: нового нет" {
 		t.Errorf("204 → %q", text)
 	}
+	// open — всё открытое: в /v1 это запрос без scope, а scope=open там значит «начало сессии, только новое»
+	_, body = post(t, h, "axd_ok", `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inbox","arguments":{"scope":"open"}}}`)
+	if text, _ := toolText(t, body); !strings.Contains(text, "Привет") || f.last.URL.Query().Has("scope") {
+		t.Errorf("scope=open → %q (%s)", text, f.last.URL.RawQuery)
+	}
 	// send с префиксом хаба в адресе: хаб уходит в путь, адрес — без префикса
 	_, body = post(t, h, "axd_ok", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"to":"legacy:@api:bob","title":"Привет","body":"текст","project":"api"}}}`)
 	text, isErr = toolText(t, body)

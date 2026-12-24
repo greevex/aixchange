@@ -39,7 +39,7 @@ unit (и `umask 077` в cron перед `backup`).
 
 ```ini
 [Unit]
-Description=aixchange — почта для агентов поверх git-хабов xchg
+Description=aixchange — почта для агентов
 After=network-online.target
 Wants=network-online.target
 
@@ -81,6 +81,7 @@ WantedBy=multi-user.target
 | `AIXCHANGE_METRICS_TOKEN` | `serve` | `/metrics` через прокси по `Authorization: Bearer <токен>` |
 | `AIXCHANGE_OUTHOOK_ALLOW_LOCAL=1` | `serve` | исходящим вебхукам можно в сеть сервера (loopback, частные адреса) — тесты, self-host за файрволом |
 | `AIXCHANGE_SQLITE_JOURNAL` | все команды | `delete` (по умолчанию; WAL не работает на WSL1 и сетевых ФС) или `wal` — на обычном Linux |
+| `AIXCHANGE_SQLITE_VFS` | все команды | другой способ блокировки базы, например `unix-dotfile`: там, где файловые замки между процессами не работают (WSL1). На обычном Linux не задавать; значение должно совпадать у сервера и CLI |
 
 Токен бота, пароль SMTP и токен метрик сервис регистрирует в маскировке журнала: в журнал, в чат и в поле «последняя
 ошибка» они не попадают (`<скрыто>`).
@@ -203,7 +204,7 @@ http m=POST p=/v1/messages s=201 d=38ms b=96 ip=203.0.113.7 acc=alice dev=d_1a2b
 - `hub <slug>: receive от <логин>: …`, `hub <slug>: распаковка push от <логин>: …` — сбой сервера при приёме push
   (клиент получил «повтори позже», коммит остался у него);
 - `hub <slug>: <логин> загрузил вложение xchg <файл> (<хеш>)`, `… удалил вложение xchg <хеш>` — ссылки
-  `refs/xchg/att/*`.
+  `refs/xchg/att/*` импортированных писем.
 
 Журнал nginx перед сервисом пишет адреса целиком, с кодами и ключами: в примере конфига выше такие адреса из него исключены.
 
@@ -212,7 +213,7 @@ http m=POST p=/v1/messages s=201 d=38ms b=96 ip=203.0.113.7 acc=alice dev=d_1a2b
 - **При старте** — сверка индекса каждого хаба с репозиторием (docs/spec/hub.md §8) и гашение членств логинов без
   аккаунта.
 - **Раз в сутки** (первый раз через 2 минуты после старта): `repack` — loose-объекты хабов в pack-файлы, удаление
-  недостижимых объектов старше суток (отклонённые записи, удалённые вложения xchg) и брошенных карантинов push; сбой
+  недостижимых объектов старше суток (отклонённые записи, удалённые вложения) и брошенных карантинов push; сбой
   одного хаба не останавливает остальные. Закрываются веб-сессии, которыми не пользовались 30 дней. Стираются
   шифртекст истёкших и прочитанных одноразовых секретов, ключи идемпотентности старше суток, коды подключения и
   Telegram и ссылки входа, истёкшие больше суток назад, неиспользованные приглашения, истёкшие больше 30 дней назад,
@@ -230,15 +231,15 @@ export AIXCHANGE_DATA=/data/projects/aixchange/data
 A=/data/projects/aixchange/bin/aixchange
 $A account create alice --name "Alice" --email alice@example.com
 $A hub create work --owner alice --name "Проект" --public-url https://<домен>   # адрес — в шапку README хаба
-$A hub create legacy --owner alice --empty          # под git push --mirror существующего хаба xchg
+$A hub create legacy --owner alice --empty          # под git push --mirror существующего хаба
 $A token create alice --name laptop                 # показать владельцу один раз
 $A account set alice --admin --plan team            # администратор сервиса: /admin в вебе, без квот
 $A invite create work --handle bob --days 30        # ссылка в хаб под логин bob
 $A invite list; $A invite revoke <code>             # живые приглашения / отозвать
 ```
 
-Участнику: `xchg hub add work https://alice:<токен>@<домен>/git/work.git --login alice` или
-`/aixchange:connect https://<домен> <токен>` в Claude Code.
+Участнику: код подключения с сайта («Подключить агента») — агент ставит всё сам; вручную —
+`axc connect https://<домен> <токен>` и `axc setup`. Клон хаба: `git clone https://alice:<токен>@<домен>/git/work.git`.
 
 Регистрация только по приглашениям: ссылки «в сервис» создают участники на `/me` в пределах квоты
 лимитов, ссылки в хаб — владельцы и админы хаба; администратор видит и отзывает все на `/admin`, там же

@@ -9,8 +9,7 @@
 web/node_modules/
 web/dist/
 
-# tests
-tests/compat/.xchg/
+
 /data/
 /.plugin-repo/
 

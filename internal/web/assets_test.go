@@ -24,6 +24,7 @@ func TestEmbeddedPluginAssetsMatch(t *testing.T) {
 	for _, c := range []struct{ embedded, source string }{
 		{"static/axc", "../../plugin/bin/axc"},
 		{"static/skill.md", "../../plugin/skills/exchange/SKILL.md"},
+		{"static/skill.en.md", "../../plugin/skills/exchange/SKILL.en.md"},
 		{"static/opencode.js", "../../plugin/opencode/aixchange.js"},
 	} {
 		want, err := os.ReadFile(c.source)

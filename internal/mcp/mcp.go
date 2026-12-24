@@ -403,7 +403,9 @@ func (h *Handler) callTool(r *http.Request, name string, a map[string]any) (text
 	switch name {
 	case "inbox":
 		set("hub", hubArg)
-		set("scope", argStr(a, "scope"))
+		if v := argStr(a, "scope"); v != "open" { // open — умолчание: в /v1 так звали начало сессии (только новое)
+			set("scope", v)
+		}
 		if argStr(a, "history") == "1" {
 			set("history", "1")
 		}
