@@ -31,7 +31,7 @@ import (
 	"github.com/greevex/aixchange/internal/web"
 )
 
-const version = "0.9.0"
+const version = "0.10.0"
 
 // buildRev — ревизия сборки (git-хеш), задаётся при сборке: -ldflags "-X main.buildRev=<хеш>".
 var buildRev = "dev"
