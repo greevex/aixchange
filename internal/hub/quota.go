@@ -210,9 +210,22 @@ func (s *Service) letterRepoSize(slug string, changes map[string][]byte) int64 {
 // RepoSize — размер репозитория хаба на диске, посчитанный сейчас, вместе с карантином push. Для писем
 // запоминается без карантина: отклонённый push его сотрёт, и письма не должны ждать минуту. Недописанный pack
 // упаковки (repack.go) не считается вовсе: он заменит прежние, а не добавится к ним;
-// так же и loose-копии упакованного, которые она ещё не успела удалить.
+// так же и loose-копии упакованного, которые она ещё не успела удалить. Вызывать под Lock: подсчёт без замка может
+// застать подмену pack, и завышенный размер, запомненный для писем, закрыл бы им хаб. Без замка — HubSize.
 func (s *Service) RepoSize(slug string) int64 {
-	var total, incoming int64
+	total, incoming := s.diskSize(slug)
+	s.sizes.Store(slug, sizeEntry{total - incoming, time.Now()})
+	return total
+}
+
+// HubSize — размер хаба для показа на сайте: без замка хаба, поэтому для квоты не запоминается.
+func (s *Service) HubSize(slug string) int64 {
+	total, _ := s.diskSize(slug)
+	return total
+}
+
+// diskSize обходит каталог хаба: total — размер вместе с карантином push, incoming — сам карантин.
+func (s *Service) diskSize(slug string) (total, incoming int64) {
 	quarantine := filepath.Join(s.RepoPath(slug), "objects", incomingPrefix)
 	_ = filepath.Walk(s.RepoPath(slug), func(path string, info os.FileInfo, err error) error {
 		if err == nil && info.IsDir() && strings.HasPrefix(info.Name(), repackPrefix) {
@@ -229,8 +242,7 @@ func (s *Service) RepoSize(slug string) int64 {
 	if n, ok := s.copies.Load(slug); ok {
 		total -= n.(int64)
 	}
-	s.sizes.Store(slug, sizeEntry{total - incoming, time.Now()})
-	return total
+	return total, incoming
 }
 
 // letterLookup — есть ли в индексе хаба письмо с таким именем (для правила уникальности имени).

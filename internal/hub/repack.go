@@ -60,6 +60,7 @@ var repackHook = func(point string) {}
 func (s *Service) RepackHub(slug string) error {
 	defer s.sizes.Delete(slug) // размер изменится скачком
 	s.dropStaleIncoming(slug, pruneAge)
+	s.dropRepackTemp(slug) // проход один на процесс, значит, это остаток убитого: до суток он держал бы место с весь хаб
 	var err error
 	for i := 0; i < repackTries; i++ {
 		// ErrNotExist — удаление письма убрало и недописанный pack (dropRepackTemp)
@@ -312,13 +313,14 @@ func (s *Service) dropCopies(slug string, pack plumbing.Hash, copies []looseCopy
 		unlock := s.Lock(slug)
 		_, err := os.Stat(packPath(s.RepoPath(slug), pack, ".pack"))
 		if err == nil {
-			left, _ := s.copies.Load(slug)
-			n, _ := left.(int64)
+			var gone int64
 			for _, c := range part {
 				_ = fs.DeleteLooseObject(c.hash) // не удалился — удалит следующий проход
-				n -= c.size
+				gone += c.size
 			}
-			s.copies.Store(slug, n)
+			if left, ok := s.copies.Load(slug); ok {
+				s.copies.Store(slug, left.(int64)-gone)
+			}
 		}
 		unlock()
 		if err != nil {

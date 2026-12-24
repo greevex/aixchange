@@ -229,7 +229,7 @@ func (h *Handler) admin(w http.ResponseWriter, r *http.Request) {
 	}
 	var hubRows []hubRow
 	for _, hb := range hubs {
-		hubRows = append(hubRows, hubRow{hb, strconv.FormatFloat(float64(h.svc.RepoSize(hb.Slug))/1048576, 'f', 1, 64), hb.Owner != "" && hb.Slug == hub.PersonalHub(hb.Owner)})
+		hubRows = append(hubRows, hubRow{hb, strconv.FormatFloat(float64(h.svc.HubSize(hb.Slug))/1048576, 'f', 1, 64), hb.Owner != "" && hb.Slug == hub.PersonalHub(hb.Owner)})
 	}
 	plans, _ := h.svc.Store.ListPlans(r.Context())
 	invites, _ := h.svc.Store.ListAllInvites(r.Context())

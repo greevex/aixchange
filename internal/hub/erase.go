@@ -147,7 +147,7 @@ func (s *Service) EraseLetter(ctx context.Context, slug, file, by, reason string
 		}
 	}
 	s.dropRepackTemp(slug)
-	if err := s.dropUnreachable(repo); err != nil {
+	if err := s.dropUnreachable(slug, repo); err != nil {
 		log.Printf("hub %s: старые объекты после удаления письма не стёрты: %v (сотрёт ночная упаковка)", slug, err)
 	}
 	s.Audit(ctx, slug, "letter.erased", map[string]string{"by": by, "file": file, "reason": reason})
@@ -308,9 +308,10 @@ func (s *Service) orphanAtts(repo *git.Repository, tip plumbing.Hash, content st
 // dropUnreachable стирает всё, на что не ведёт ни одна ссылка: пакеты переписываются из достижимого, loose-объекты
 // удаляются без отсрочки. Вызывать под Lock хаба: push в это время лежит в карантине и сюда не попадает, а упаковка,
 // начатая до удаления письма, свой pack в хаб не перенесёт (repack.go).
-func (s *Service) dropUnreachable(repo *git.Repository) error {
+func (s *Service) dropUnreachable(slug string, repo *git.Repository) error {
 	if err := repo.RepackObjects(&git.RepackConfig{OnlyDeletePacksOlderThan: time.Now().Add(time.Second)}); err != nil {
 		return fmt.Errorf("упаковка: %w", err)
 	}
+	s.copies.Delete(slug) // копий, которые ещё не удалила идущая упаковка, и её pack больше нет: вычитать из размера нечего
 	return repo.Prune(git.PruneOptions{OnlyObjectsOlderThan: time.Now().Add(time.Second), Handler: repo.DeleteObject})
 }

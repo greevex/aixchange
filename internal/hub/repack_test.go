@@ -570,6 +570,56 @@ func TestRepackCopiesOutsideQuota(t *testing.T) {
 	}
 }
 
+// Письмо удалили, пока упаковка дочищает loose-копии: копий уже нет, и вычитать их из размера хаба нельзя — иначе до
+// конца прохода квота видит хаб почти пустым и пропускает push сверх лимита.
+func TestRepackEraseResetsCopies(t *testing.T) {
+	s := newHubSvc(t)
+	big := bigFiles(t, s, 10)
+	file := mustNote(t, s, "leak")
+	onRepack(t, "installed", func() {
+		if _, err := s.EraseLetter(context.Background(), "work", file, "alice", "проверка"); err != nil {
+			t.Fatal(err)
+		}
+		if got, least := s.RepoSize("work"), int64(len(big)*64<<10); got < least {
+			t.Errorf("размер хаба после удаления письма: %d, а одних файлов в нём %d", got, least)
+		}
+	})
+	if err := s.RepackHub("work"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Сайт показывает размер хаба без замка и может застать подмену pack: такой размер для квоты писем не запоминается.
+func TestHubSizeNotRemembered(t *testing.T) {
+	s := newHubSvc(t)
+	before := s.RepoSize("work")
+	if err := os.WriteFile(filepath.Join(s.RepoPath("work"), "big"), make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.HubSize("work"); got < before+1<<20 {
+		t.Errorf("размер для показа: %d, был %d", got, before)
+	}
+	if got := s.letterRepoSize("work", nil); got != before {
+		t.Errorf("размер, посчитанный без замка, запомнен для писем: %d, был %d", got, before)
+	}
+}
+
+// Процесс убили посреди упаковки: недописанный pack убирает следующий же проход, а не через сутки.
+func TestRepackDropsLeftover(t *testing.T) {
+	s := newHubSvc(t)
+	mustNote(t, s, "one")
+	dir := filepath.Join(s.RepoPath("work"), "objects", repackPrefix+"1")
+	if err := os.MkdirAll(filepath.Join(dir, "objects", "pack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RepackHub("work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("остаток прежнего прохода на месте: %v", err)
+	}
+}
+
 // Всё сразу: письма, push, удаление писем, чтение и упаковка одна за другой.
 func TestRepackUnderLoad(t *testing.T) {
 	s := newHubSvc(t)

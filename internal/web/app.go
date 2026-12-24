@@ -706,7 +706,7 @@ func (h *Handler) hubSettingsPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	v.data["SizeMB"] = strconv.FormatFloat(float64(h.svc.RepoSize(v.sess.Hub.Slug))/1048576, 'f', 1, 64)
+	v.data["SizeMB"] = strconv.FormatFloat(float64(h.svc.HubSize(v.sess.Hub.Slug))/1048576, 'f', 1, 64)
 	v.data["HubApproval"], _ = h.svc.Store.HubApproval(r.Context(), v.sess.Hub.Slug)
 	v.data["EscalateDays"] = h.svc.Store.HubEscalateDays(r.Context(), v.sess.Hub.Slug)
 	v.data["Hooks"], _ = h.svc.Store.ListHooks(r.Context(), v.sess.Hub.Slug)
