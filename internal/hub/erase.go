@@ -2,8 +2,11 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -148,7 +151,7 @@ func (s *Service) EraseLetter(ctx context.Context, slug, file, by, reason string
 	}
 	s.dropRepackTemp(slug)
 	if err := s.dropUnreachable(slug, repo); err != nil {
-		log.Printf("hub %s: старые объекты после удаления письма не стёрты: %v (сотрёт ночная упаковка)", slug, err)
+		log.Printf("hub %s: старые объекты после удаления письма не стёрты: %v (удали письмо ещё раз — или их сотрёт ночная упаковка в ближайшие двое суток)", slug, err)
 	}
 	s.Audit(ctx, slug, "letter.erased", map[string]string{"by": by, "file": file, "reason": reason})
 	s.Notify(slug)
@@ -305,13 +308,50 @@ func (s *Service) orphanAtts(repo *git.Repository, tip plumbing.Hash, content st
 	return out
 }
 
-// dropUnreachable стирает всё, на что не ведёт ни одна ссылка: пакеты переписываются из достижимого, loose-объекты
-// удаляются без отсрочки. Вызывать под Lock хаба: push в это время лежит в карантине и сюда не попадает, а упаковка,
-// начатая до удаления письма, свой pack в хаб не перенесёт (repack.go).
+// dropUnreachable стирает всё, на что не ведёт ни одна ссылка, без отсрочки. Сначала достижимое пишется в новый pack
+// рядом с хабом и встаёт на место (buildPack, placePack), и только потом удаляются прежние pack и loose-объекты: сбой
+// записи или убитый процесс оставляет в хабе лишнее, но не отнимает историю, а повторное удаление письма дочищает.
+// Вызывать под Lock хаба: push в это время лежит в карантине и сюда не попадает, а упаковка, начатая до удаления
+// письма, свой pack в хаб не перенесёт (repack.go).
 func (s *Service) dropUnreachable(slug string, repo *git.Repository) error {
-	if err := repo.RepackObjects(&git.RepackConfig{OnlyDeletePacksOlderThan: time.Now().Add(time.Second)}); err != nil {
-		return fmt.Errorf("упаковка: %w", err)
+	defer s.sizes.Delete(slug) // размер изменится скачком
+	fs, ok := fsStorage(repo)
+	if !ok {
+		return nil
 	}
-	s.copies.Delete(slug) // копий, которые ещё не удалила идущая упаковка, и её pack больше нет: вычитать из размера нечего
-	return repo.Prune(git.PruneOptions{OnlyObjectsOlderThan: time.Now().Add(time.Second), Handler: repo.DeleteObject})
+	roots, err := refRoots(repo)
+	if err != nil {
+		return err
+	}
+	root := s.RepoPath(slug)
+	dir, err := os.MkdirTemp(filepath.Join(root, "objects"), repackPrefix)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	_, pack, err := buildPack(repo, roots, dir)
+	if err != nil {
+		return err
+	}
+	old, err := placePack(fs, root, dir, pack)
+	if err != nil {
+		return err
+	}
+	// Всё достижимое — в новом pack. Одна неудача не останавливает остальное: чем меньше осталось, тем лучше.
+	s.copies.Delete(slug) // копий, которые ещё не удалила идущая упаковка, и её pack сейчас не станет: вычитать из размера нечего
+	var errs []error
+	for _, p := range old {
+		errs = append(errs, fs.DeleteOldObjectPackAndIndex(p, time.Time{}))
+	}
+	err = fs.ForEachObjectHash(func(h plumbing.Hash) error {
+		errs = append(errs, fs.DeleteLooseObject(h))
+		return nil
+	})
+	errs = append(errs, err)
+	// недописанные объекты и pack убитого процесса: пишут их сюда тоже только под замком
+	tmp, _ := filepath.Glob(filepath.Join(root, "objects", "pack", "tmp_*"))
+	for _, f := range tmp {
+		errs = append(errs, os.Remove(f))
+	}
+	return errors.Join(errs...)
 }

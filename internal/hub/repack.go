@@ -52,7 +52,8 @@ var errChanged = errors.New("хаб изменился во время упак�
 
 // repackHook — тесты подставляют сюда работу живого сервера: "roots" — ссылки сняты, "writing" — файлы нового pack
 // ещё не закрыты, "packed" — он записан, но ещё не в хабе, "ready" — новые записи обойдены, осталась подмена,
-// "installed" — pack в хабе, loose-копии ещё на месте. Замок хаба во всех точках свободен.
+// "installed" — pack в хабе, loose-копии ещё на месте. Замок хаба во всех точках свободен; удаление письма
+// проходит только "writing", и под замком.
 var repackHook = func(point string) {}
 
 // RepackHub упаковывает один хаб: всё достижимое — в один pack, недостижимое старше pruneAge и брошенные карантины
@@ -60,7 +61,9 @@ var repackHook = func(point string) {}
 func (s *Service) RepackHub(slug string) error {
 	defer s.sizes.Delete(slug) // размер изменится скачком
 	s.dropStaleIncoming(slug, pruneAge)
-	s.dropRepackTemp(slug) // проход один на процесс, значит, это остаток убитого: до суток он держал бы место с весь хаб
+	unlock := s.Lock(slug)
+	s.dropRepackTemp(slug) // проход один на процесс, а удаление письма пишет свой pack под замком — значит, это остаток убитого
+	unlock()
 	var err error
 	for i := 0; i < repackTries; i++ {
 		// ErrNotExist — удаление письма убрало и недописанный pack (dropRepackTemp)
@@ -255,29 +258,12 @@ func (s *Service) installPack(slug, dir string, pack plumbing.Hash, roots []plum
 			return errChanged // лежит только в прежнем pack: следующая попытка возьмёт его в новый
 		}
 	}
-	old, err := fs.ObjectPacks()
+	old, err := placePack(fs, s.RepoPath(slug), dir, pack)
 	if err != nil {
 		return err
 	}
-	root := s.RepoPath(slug)
-	if !slices.Contains(old, pack) { // тот же набор объектов даёт pack с тем же именем: он уже на месте
-		if err := os.MkdirAll(filepath.Join(root, "objects", "pack"), 0o755); err != nil {
-			return err
-		}
-		for _, ext := range packExts {
-			if err := os.Rename(packPath(dir, pack, ext), packPath(root, pack, ext)); err != nil {
-				return fmt.Errorf("перенос нового pack в хаб: %w", err)
-			}
-		}
-		if err := syncDir(filepath.Join(root, "objects", "pack")); err != nil {
-			return err
-		}
-	}
 	s.copies.Store(slug, copies)
 	for _, p := range old {
-		if p == pack {
-			continue
-		}
 		if err := fs.DeleteOldObjectPackAndIndex(p, time.Time{}); err != nil {
 			return fmt.Errorf("удаление прежнего pack: %w", err)
 		}
@@ -288,6 +274,26 @@ func (s *Service) installPack(slug, dir string, pack plumbing.Hash, roots []plum
 		}
 	}
 	return nil
+}
+
+// placePack переносит pack из временного каталога dir в хаб root и сбрасывает каталог на диск. old — прежние pack:
+// удалять их и loose-копии можно только после этого. Вызывать под Lock хаба.
+func placePack(fs *filesystem.Storage, root, dir string, pack plumbing.Hash) (old []plumbing.Hash, err error) {
+	if old, err = fs.ObjectPacks(); err != nil {
+		return nil, err
+	}
+	if i := slices.Index(old, pack); i >= 0 { // тот же набор объектов даёт pack с тем же именем: он уже на месте
+		return slices.Delete(old, i, i+1), nil
+	}
+	if err := os.MkdirAll(filepath.Join(root, "objects", "pack"), 0o755); err != nil {
+		return nil, err
+	}
+	for _, ext := range packExts {
+		if err := os.Rename(packPath(dir, pack, ext), packPath(root, pack, ext)); err != nil {
+			return nil, fmt.Errorf("перенос нового pack в хаб: %w", err)
+		}
+	}
+	return old, syncDir(filepath.Join(root, "objects", "pack"))
 }
 
 // looseCopy — loose-объект, который уже лежит в новом pack.
@@ -330,7 +336,8 @@ func (s *Service) dropCopies(slug string, pack plumbing.Hash, copies []looseCopy
 	return nil
 }
 
-// dropRepackTemp удаляет временные каталоги упаковки: в недописанном pack есть и то, что только что стёрто.
+// dropRepackTemp удаляет временные каталоги упаковки: в недописанном pack есть и то, что только что стёрто. Вызывать
+// под Lock хаба: в таком же каталоге лежит pack, который пишет удаление письма.
 func (s *Service) dropRepackTemp(slug string) {
 	root := filepath.Join(s.RepoPath(slug), "objects")
 	ents, _ := os.ReadDir(root)
