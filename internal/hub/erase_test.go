@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,11 +47,29 @@ func sendBody(t *testing.T, s *Service, body string) string {
 	return res.File
 }
 
-func erase(t *testing.T, s *Service, file, reason string) {
+func erase(t *testing.T, s *Service, file, reason string) *Erased {
 	t.Helper()
-	if _, err := s.EraseLetter(context.Background(), "work", file, "alice", reason); err != nil {
+	res, err := s.EraseLetter(context.Background(), "work", file, "alice", reason)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return res
+}
+
+// lastErased — отметка о последнем удалении письма в журнале хаба.
+func lastErased(t *testing.T, s *Service) string {
+	t.Helper()
+	evs, err := s.Store.ListEvents(context.Background(), "work", 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for _, e := range evs {
+		if e.Type == "letter.erased" {
+			last = e.Payload
+		}
+	}
+	return last
 }
 
 // repackTemps — временные каталоги нового pack.
@@ -62,7 +83,12 @@ func erasedAgain(t *testing.T, s *Service, file string) {
 	t.Helper()
 	wholeHistory(t, s)
 	mustNote(t, s, "next")
-	erase(t, s, file, "ещё раз")
+	if res := erase(t, s, file, "ещё раз"); res.Left != nil || res.LeftText() != "" {
+		t.Errorf("повтор стёр всё, а предупреждает: %v", res.Left)
+	}
+	if ev := lastErased(t, s); !strings.Contains(ev, "ещё раз") || strings.Contains(ev, `"left"`) {
+		t.Errorf("событие после удачного повтора: %s", ev)
+	}
 	noTrace(t, s, leaked)
 	wholeHistory(t, s)
 	if packs, loose := packsAndLoose(t, s); packs != 1 || loose != 0 {
@@ -82,7 +108,16 @@ func TestErasePackFailure(t *testing.T) {
 		}
 	})
 	_, was := packsAndLoose(t, s)
-	erase(t, s, file, "проверка")
+	res := erase(t, s, file, "проверка")
+	if res.Left == nil || !strings.Contains(res.LeftText(), "ещё лежит на диске") {
+		t.Errorf("чистка сорвана, а администратору об этом не сказано: %v, %q", res.Left, res.LeftText())
+	}
+	if strings.Contains(res.LeftText(), s.DataDir) {
+		t.Errorf("в предупреждении путь сервера: %s", res.LeftText())
+	}
+	if ev := lastErased(t, s); !strings.Contains(ev, `"left"`) {
+		t.Errorf("в журнале хаба нет отметки о нестёртых данных: %s", ev)
+	}
 	if packs, loose := packsAndLoose(t, s); packs != 1 || loose < was {
 		t.Errorf("pack не записан, а прежние объекты удалены: pack %d, loose %d (было %d)", packs, loose, was)
 	}
@@ -90,6 +125,52 @@ func TestErasePackFailure(t *testing.T) {
 		t.Errorf("остались каталоги упаковки: %v", left)
 	}
 	erasedAgain(t, s, file)
+}
+
+// Повтор в ту же секунду даёт ту же пометку: это не «письма нет», а повод дочистить диск.
+func TestEraseTwiceInOneSecond(t *testing.T) {
+	s, file := leakyHub(t)
+	onRepack(t, "writing", func() {
+		for _, d := range repackTemps(s) {
+			_ = os.RemoveAll(d)
+		}
+	})
+	if res := erase(t, s, file, "проверка"); res.Left == nil {
+		t.Fatal("чистка не сорвана")
+	}
+	for i := 0; i < 3; i++ {
+		if res := erase(t, s, file, "проверка"); res.Left != nil {
+			t.Errorf("повтор %d: %v", i+1, res.Left)
+		}
+	}
+	noTrace(t, s, leaked)
+	wholeHistory(t, s)
+	mustNote(t, s, "next")
+}
+
+// Причина называется словами; про место советуем, только когда кончилось оно.
+func TestErasedLeftText(t *testing.T) {
+	wrap := func(err error) error {
+		return errors.Join(nil, fmt.Errorf("новый pack: %w", &os.PathError{Op: "write", Path: "/srv/data/hubs/work.git/x", Err: err}))
+	}
+	for _, c := range []struct {
+		err         error
+		cause       string
+		adviceSpace bool
+	}{
+		{wrap(syscall.ENOSPC), "не хватило места", true},
+		{wrap(syscall.EDQUOT), "не хватило места", true},
+		{wrap(os.ErrPermission), "нет прав на запись", false},
+		{wrap(errors.New("input/output error")), "подробности в журнале сервиса", false},
+	} {
+		got := (&Erased{Left: c.err}).LeftText()
+		if !strings.Contains(got, c.cause) || strings.Contains(got, "Освободи место") != c.adviceSpace || strings.Contains(got, "/srv") {
+			t.Errorf("%v: %s", c.err, got)
+		}
+	}
+	if got := (&Erased{}).LeftText(); got != "" {
+		t.Errorf("всё стёрто, а предупреждает: %s", got)
+	}
 }
 
 // То же посреди ночной упаковки, пока она дочищает loose-копии: копии остались, и размер для квоты их не считает.

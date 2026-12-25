@@ -849,6 +849,22 @@ git clone -q "http://gina:$TGI@${WEB#http://}/git/group-hub.git" "$SB/new-clone"
 (cd "$SB/old-clone" && git -c user.name=g -c user.email=g@x commit -q --allow-empty -m x); run git -C "$SB/old-clone" push --force origin HEAD:main; assert_contains "$OUT" "история хаба переписана"
 (cd "$SB/old-clone" && git fetch -q && git -c user.name=g -c user.email=g@x merge -q -s ours --no-edit origin/main) >/dev/null 2>&1; run git -C "$SB/old-clone" push origin HEAD:main
 [ "$RC" != 0 ] && ok "слияние со старой историей не принято" || fail "старая история вернулась слиянием" "$OUT"
+# прежние данные не стёрлись с диска — сайт, журнал и команда говорят об этом, повтор дочищает. Сбой: в objects нельзя создать
+# каталог нового pack, а писать объекты (в pack и готовые 00…ff) можно — письмо из истории уходит, старое стереть нечем
+if [ "$(id -u)" = 0 ]; then ok "сбой чистки не проверить под root: права его не остановят"; else
+  run ca "$TA" -X POST -H 'Content-Type: text/markdown' --data-binary '# Ключ 9f3-остаток' "$API/hubs/group-hub/messages?to=gina&slug=left&kind=note&as_person=1"; ERL=$(file_of left)
+  local GP="$DATA/hubs/group-hub.git" leftobj; leftobj() { git -c safe.directory='*' -C "$GP" cat-file --batch-all-objects --batch | grep -ac 'Ключ 9f3-остаток'; }
+  mkdir -p "$GP/objects/pack" $(printf "$GP/objects/%02x " {0..255}); chmod 555 "$GP/objects"
+  run curl -s -b "$CJ" -L -d "csrf=$C" --data-urlencode "reason=ключ" "$WEB/h/group-hub/m/$ERL/erase"; assert_contains "$OUT" 'flash err">письмо убрано из хаба, поиска и истории, но его текст ещё лежит на диске сервера: нет прав на запись'; assert_not_contains "$OUT" "$DATA"
+  run curl -s -b "$CJ" -L -d "csrf=$C" -d "hub=group-hub" -d "file=$ERL" --data-urlencode "reason=ключ" "$WEB/admin/letters/erase"; assert_contains "$OUT" "ещё лежит на диске сервера"
+  run curl -s -b "$CJ" "$WEB/h/group-hub/activity"; assert_contains "$OUT" "данные на диске не стёрты: нет прав на запись"
+  run ca "$TGI" "$API/messages/$ERL?hub=group-hub"; assert_contains "$OUT" "Письмо удалено"; assert_not_contains "$OUT" "9f3-остаток"
+  run leftobj; [ "$OUT" != 0 ] && ok "текст действительно ещё на диске" || fail "сбой не вызван: текст стёрт"
+  stop; run A letter erase group-hub "$ERL" --reason ключ; assert_eq "$RC" 1 "letter erase: данные не стёрты — код 1"; assert_contains "$OUT" "ещё лежит на диске сервера"
+  chmod 755 "$GP/objects"; run A letter erase group-hub "$ERL" --reason ключ; assert_eq "$RC" 0 "повтор — код 0"; assert_contains "$OUT" "письмо удалено"
+  run leftobj; assert_eq "$OUT" 0 "после повтора текста на диске нет"; start
+  run curl -s -b "$CJ" -L -d "csrf=$C" --data-urlencode "reason=ключ" "$WEB/h/group-hub/m/$ERL/erase"; assert_contains "$OUT" 'flash">письмо удалено'
+fi
 run curl -s -b "$CJ" -L -d "csrf=$C" "$WEB/admin/groups/backend/delete"; assert_contains "$OUT" "участий снято — 1"
 run ca "$TGI" "$API/hubs"; assert_not_contains "$OUT" "group-hub"; ok "группы нет — хаб закрыт"
 run ca "$TA" -X PATCH -H 'Content-Type: application/json' -d '{"escalate_days":7}' "$API/hubs/group-hub"; assert_contains "$OUT" "задачи без ответа 7 дн. — владельцу проекта"

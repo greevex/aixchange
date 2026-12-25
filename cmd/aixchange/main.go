@@ -31,7 +31,7 @@ import (
 	"github.com/greevex/aixchange/internal/web"
 )
 
-const version = "0.10.0"
+const version = "0.10.1"
 
 // buildRev — ревизия сборки (git-хеш), задаётся при сборке: -ldflags "-X main.buildRev=<хеш>".
 var buildRev = "dev"
@@ -680,6 +680,9 @@ func cmdLetter(args []string) error {
 	res, err := svc.EraseLetter(context.Background(), args[1], filepath.Base(args[2]), "cli", *reason)
 	if err != nil {
 		return err
+	}
+	if left := res.LeftText(); left != "" {
+		return fmt.Errorf("%s:%s: %s (%w)", args[1], res.Path, left, res.Left)
 	}
 	fmt.Printf("письмо удалено: %s:%s (вложений %d, переписано коммитов %d); git-клоны хаба нужно взять заново\n", args[1], res.Path, res.Attachments, res.Commits)
 	return nil

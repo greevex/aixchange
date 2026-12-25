@@ -392,6 +392,9 @@ func (h *Handler) hubActivity(w http.ResponseWriter, r *http.Request) {
 			row.Text, row.Href, row.Detail, row.Label = title, letter, "перенос "+p["from_path"]+" → "+p["path"], "перенос"
 		case "letter.erased":
 			row.Text, row.Href, row.Actor, row.Detail, row.Label, row.Pill = "письмо", "/h/"+slug+"/m/"+p["file"], p["by"], "удалил письмо: "+p["reason"], "удалено", "red"
+			if p["left"] != "" {
+				row.Detail += " — данные на диске не стёрты: " + p["left"]
+			}
 		case "task.escalated":
 			row.Text, row.Href, row.Label, row.Pill = title, letter, "без ответа", "warn"
 			row.Detail = p["days"] + " дн. без ответа (" + p["was"] + ")"
@@ -1352,6 +1355,10 @@ func (h *Handler) action(w http.ResponseWriter, r *http.Request) {
 		res, err := h.svc.EraseLetter(r.Context(), slug, file, sess.ID.Handle, r.FormValue("reason"))
 		if err != nil {
 			h.finish(w, r, back, "", err)
+			return
+		}
+		if left := res.LeftText(); left != "" {
+			h.finish(w, r, back, "", errors.New(left))
 			return
 		}
 		h.finish(w, r, back, erasedText(res), nil)

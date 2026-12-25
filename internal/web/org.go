@@ -360,6 +360,10 @@ func (h *Handler) adminErase(w http.ResponseWriter, r *http.Request) {
 		h.redirectErr(w, r, "/admin#erase", err.Error())
 		return
 	}
+	if left := res.LeftText(); left != "" {
+		h.redirectErr(w, r, "/admin#erase", left)
+		return
+	}
 	h.redirectOK(w, r, "/admin#erase", erasedText(res))
 }
 

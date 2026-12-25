@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-git/go-git/v5"
@@ -32,9 +33,38 @@ const ErasedTitle = "Письмо удалено"
 // Erased — итог удаления.
 type Erased struct {
 	Path        string
-	Attachments int  // сколько вложений убрано
-	Commits     int  // сколько коммитов истории переписано
-	Closed      bool // открытая задача закрыта
+	Attachments int   // сколько вложений убрано
+	Commits     int   // сколько коммитов истории переписано
+	Closed      bool  // открытая задача закрыта
+	Left        error // объекты с прежним текстом не стёрты с диска: почему; nil — стёрты
+}
+
+// LeftText — предупреждение администратору, если прежний текст письма остался на диске; "" — стёрто всё.
+func (e *Erased) LeftText() string {
+	if e.Left == nil {
+		return ""
+	}
+	advice := "Удали письмо ещё раз"
+	if noSpace(e.Left) {
+		advice = "Освободи место и удали письмо ещё раз"
+	}
+	return "письмо убрано из хаба, поиска и истории, но его текст ещё лежит на диске сервера: " + leftCause(e.Left) + ". " + advice +
+		". Если не удалять, его сотрёт ночная упаковка в ближайшие двое суток; git-клоны хаба в любом случае нужно взять заново"
+}
+
+func noSpace(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
+// leftCause — причина словами, без путей сервера: её видят и админы хабов, которым сервер не принадлежит.
+func leftCause(err error) string {
+	switch {
+	case noSpace(err):
+		return "не хватило места"
+	case errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS):
+		return "нет прав на запись в каталог хаба"
+	}
+	return "сбой записи, подробности в журнале сервиса"
 }
 
 // EraseLetter удаляет содержимое письма file из хаба: дерева, истории, индекса и поиска. by — администратор.
@@ -110,7 +140,10 @@ func (s *Service) EraseLetter(ctx context.Context, slug, file, by, reason string
 	}
 	newTip := moved[tip]
 	if newTip.IsZero() {
-		return nil, fmt.Errorf("письма %s нет в истории хаба", file)
+		if content != stub {
+			return nil, fmt.Errorf("письма %s нет в истории хаба", file)
+		}
+		newTip = tip // та же пометка уже стоит (повтор в ту же секунду): переписывать нечего, остаётся дочистить диск
 	}
 	res := &Erased{Path: path, Attachments: len(names), Commits: len(moved)}
 	if row.Kind == "task" && row.Status == "open" { // делать по удалённой задаче нечего
@@ -150,10 +183,12 @@ func (s *Service) EraseLetter(ctx context.Context, slug, file, by, reason string
 		}
 	}
 	s.dropRepackTemp(slug)
+	audit := map[string]string{"by": by, "file": file, "reason": reason}
 	if err := s.dropUnreachable(slug, repo); err != nil {
+		res.Left, audit["left"] = err, leftCause(err)
 		log.Printf("hub %s: старые объекты после удаления письма не стёрты: %v (удали письмо ещё раз — или их сотрёт ночная упаковка в ближайшие двое суток)", slug, err)
 	}
-	s.Audit(ctx, slug, "letter.erased", map[string]string{"by": by, "file": file, "reason": reason})
+	s.Audit(ctx, slug, "letter.erased", audit)
 	s.Notify(slug)
 	return res, nil
 }
