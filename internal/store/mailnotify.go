@@ -40,13 +40,13 @@ func scanMailPref(scan func(...any) error) (MailPref, error) {
 
 // MailPref — настройка одного человека.
 func (s *Store) MailPref(ctx context.Context, handle string) MailPref {
-	p, _ := scanMailPref(s.db.QueryRowContext(ctx, `SELECT `+mailPrefCols+` FROM accounts WHERE handle = ?`, handle).Scan)
+	p, _ := scanMailPref(s.rdb.QueryRowContext(ctx, `SELECT `+mailPrefCols+` FROM accounts WHERE handle = ?`, handle).Scan)
 	return p
 }
 
 // MailSubscribers — кому сейчас можно слать: включил, адрес подтверждён, аккаунт действует.
 func (s *Store) MailSubscribers(ctx context.Context) ([]MailPref, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mailPrefCols+` FROM accounts a WHERE mail_mode <> '' AND email <> '' AND email_ok = email AND `+liveAccount+` ORDER BY handle`)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+mailPrefCols+` FROM accounts a WHERE mail_mode <> '' AND email <> '' AND email_ok = email AND `+liveAccount+` ORDER BY handle`)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (s *Store) ConfirmEmail(ctx context.Context, handle, email string) error {
 
 // MailCursors — докуда человеку рассказано: хаб → seq.
 func (s *Store) MailCursors(ctx context.Context, handle string) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, seq FROM mail_cursors WHERE handle = ?`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, seq FROM mail_cursors WHERE handle = ?`, handle)
 	if err != nil {
 		return nil, err
 	}

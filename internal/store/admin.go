@@ -121,7 +121,7 @@ func (s *Store) migrateAdmin() error {
 // GetPlan — набор лимитов по имени (неизвестный → free).
 func (s *Store) GetPlan(ctx context.Context, name string) (*Plan, error) {
 	p := &Plan{}
-	err := s.db.QueryRowContext(ctx, `SELECT `+planCols+` FROM plans WHERE name = ?`, name).Scan(p.fields()...)
+	err := s.rdb.QueryRowContext(ctx, `SELECT `+planCols+` FROM plans WHERE name = ?`, name).Scan(p.fields()...)
 	if errors.Is(err, sql.ErrNoRows) && name != "free" {
 		return s.GetPlan(ctx, "free")
 	}
@@ -130,7 +130,7 @@ func (s *Store) GetPlan(ctx context.Context, name string) (*Plan, error) {
 
 // ListPlans — все наборы лимитов.
 func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+planCols+` FROM plans ORDER BY CASE name WHEN 'free' THEN 0 WHEN 'pro' THEN 1 WHEN 'team' THEN 2 ELSE 3 END, name`)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+planCols+` FROM plans ORDER BY CASE name WHEN 'free' THEN 0 WHEN 'pro' THEN 1 WHEN 'team' THEN 2 ELSE 3 END, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (s *Store) GetAccountInfo(ctx context.Context, handle string) (*AccountInfo
 	a := &AccountInfo{}
 	var admin int
 	var disabled sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT handle, name, email, bot_owner, plan, is_admin, invite_quota, disabled_at, created_at FROM accounts WHERE handle = ?`, handle).
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle, name, email, bot_owner, plan, is_admin, invite_quota, disabled_at, created_at FROM accounts WHERE handle = ?`, handle).
 		Scan(&a.Handle, &a.Name, &a.Email, &a.BotOwner, &a.Plan, &admin, &a.InviteQuota, &disabled, &a.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -188,7 +188,7 @@ func (s *Store) GetAccountInfo(ctx context.Context, handle string) (*AccountInfo
 // ListAccounts — все аккаунты со счётчиками.
 func (s *Store) ListAccounts(ctx context.Context) ([]AccountInfo, error) {
 	month := time.Now().UTC().Format("2006-01")
-	rows, err := s.db.QueryContext(ctx, `SELECT a.handle, a.name, a.email, a.bot_owner, a.plan, a.is_admin, a.invite_quota, a.disabled_at, a.created_at,
+	rows, err := s.rdb.QueryContext(ctx, `SELECT a.handle, a.name, a.email, a.bot_owner, a.plan, a.is_admin, a.invite_quota, a.disabled_at, a.created_at,
 		(SELECT COUNT(*) FROM memberships m WHERE m.handle = a.handle AND m.role = 'owner' AND m.left_at IS NULL),
 		(SELECT COUNT(*) FROM messages ms WHERE ms.from_handle = a.handle AND ms.received_at >= ?),
 		(SELECT COUNT(*) FROM invites i WHERE i.created_by = a.handle),
@@ -237,7 +237,7 @@ func (s *Store) SetAccount(ctx context.Context, handle, plan string, inviteQuota
 // удалён его владелец.
 func (s *Store) AccountDisabled(ctx context.Context, handle string) bool {
 	var live bool
-	if err := s.db.QueryRowContext(ctx, `SELECT `+liveAccount+` FROM accounts a WHERE a.handle = ?`, handle).Scan(&live); err != nil {
+	if err := s.rdb.QueryRowContext(ctx, `SELECT `+liveAccount+` FROM accounts a WHERE a.handle = ?`, handle).Scan(&live); err != nil {
 		return false
 	}
 	return !live
@@ -257,7 +257,7 @@ func (s *Store) SetBotOwner(ctx context.Context, bot, owner string) error {
 
 // HubsOwned — хабы, где handle владелец (вместе с личным).
 func (s *Store) HubsOwned(ctx context.Context, handle string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub FROM memberships WHERE handle = ? AND role = 'owner' AND left_at IS NULL ORDER BY hub`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub FROM memberships WHERE handle = ? AND role = 'owner' AND left_at IS NULL ORDER BY hub`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -276,14 +276,14 @@ func (s *Store) HubsOwned(ctx context.Context, handle string) ([]string, error) 
 // CountHubsOwned — сколько хабов принадлежит аккаунту.
 func (s *Store) CountHubsOwned(ctx context.Context, handle string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships WHERE handle = ? AND role = 'owner' AND left_at IS NULL`, handle).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships WHERE handle = ? AND role = 'owner' AND left_at IS NULL`, handle).Scan(&n)
 	return n, err
 }
 
 // CountMembers — участников в хабе.
 func (s *Store) CountMembers(ctx context.Context, hub string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships WHERE hub = ? AND left_at IS NULL`, hub).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships WHERE hub = ? AND left_at IS NULL`, hub).Scan(&n)
 	return n, err
 }
 
@@ -291,27 +291,27 @@ func (s *Store) CountMembers(ctx context.Context, hub string) (int, error) {
 // (дату пишет клиент — письмом «задним числом» лимит обходился бы).
 func (s *Store) CountMessagesMonth(ctx context.Context, handle string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE from_handle = ? AND received_at >= ?`, handle, time.Now().UTC().Format("2006-01")).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE from_handle = ? AND received_at >= ?`, handle, time.Now().UTC().Format("2006-01")).Scan(&n)
 	return n, err
 }
 
 // CountInvitesBy — сколько приглашений создал аккаунт.
 func (s *Store) CountInvitesBy(ctx context.Context, handle string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE created_by = ?`, handle).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE created_by = ?`, handle).Scan(&n)
 	return n, err
 }
 
 // HubOwner — владелец хаба (первый owner).
 func (s *Store) HubOwner(ctx context.Context, hub string) (string, error) {
 	var h string
-	err := s.db.QueryRowContext(ctx, `SELECT handle FROM memberships WHERE hub = ? AND role = 'owner' AND left_at IS NULL ORDER BY joined_at LIMIT 1`, hub).Scan(&h)
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle FROM memberships WHERE hub = ? AND role = 'owner' AND left_at IS NULL ORDER BY joined_at LIMIT 1`, hub).Scan(&h)
 	return h, err
 }
 
 // ListAllInvites — все живые приглашения (админка).
 func (s *Store) ListAllInvites(ctx context.Context) ([]Invite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE expires_at > ? ORDER BY created_at DESC`, now())
+	rows, err := s.rdb.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE expires_at > ? ORDER BY created_at DESC`, now())
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +331,7 @@ func (s *Store) ListAllInvites(ctx context.Context) ([]Invite, error) {
 
 // ListInvitesBy — приглашения, созданные аккаунтом.
 func (s *Store) ListInvitesBy(ctx context.Context, handle string) ([]Invite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE created_by = ? ORDER BY created_at DESC`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE created_by = ? ORDER BY created_at DESC`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +363,7 @@ type HubStats struct {
 
 // ListHubStats — хабы со счётчиками.
 func (s *Store) ListHubStats(ctx context.Context) ([]HubStats, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.slug, h.name, h.history, h.secrets_policy, h.indexed_commit, h.contract, h.thread_limit, h.epoch, h.seq,
+	rows, err := s.rdb.QueryContext(ctx, `SELECT h.slug, h.name, h.history, h.secrets_policy, h.indexed_commit, h.contract, h.thread_limit, h.epoch, h.seq,
 		COALESCE((SELECT handle FROM memberships m WHERE m.hub = h.slug AND m.role = 'owner' AND m.left_at IS NULL ORDER BY joined_at LIMIT 1), ''),
 		(SELECT COUNT(*) FROM memberships m WHERE m.hub = h.slug AND m.left_at IS NULL),
 		(SELECT COUNT(*) FROM messages ms WHERE ms.hub = h.slug)
@@ -392,7 +392,7 @@ func (s *Store) SetHubSettings(ctx context.Context, slug, secretsPolicy string, 
 // CountMessagesDay — писем от участника в хабе за сегодня (UTC, по времени приёма сервером) — для дневного бюджета агентов.
 func (s *Store) CountMessagesDay(ctx context.Context, hub, handle string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE hub = ? AND from_handle = ? AND received_at >= ?`, hub, handle, time.Now().UTC().Format("2006-01-02")).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE hub = ? AND from_handle = ? AND received_at >= ?`, hub, handle, time.Now().UTC().Format("2006-01-02")).Scan(&n)
 	return n, err
 }
 

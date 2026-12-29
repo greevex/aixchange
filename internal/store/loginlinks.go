@@ -64,7 +64,7 @@ func kindFilter(kinds []string) (string, []any) {
 func (s *Store) PeekLoginLink(ctx context.Context, code string, kinds ...string) (*LoginLink, error) {
 	l := &LoginLink{}
 	filter, args := kindFilter(kinds)
-	err := s.db.QueryRowContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE hash = ? AND expires_at > ?`+filter,
+	err := s.rdb.QueryRowContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE hash = ? AND expires_at > ?`+filter,
 		append([]any{hashToken(strings.TrimSpace(code)), now()}, args...)...).Scan(&l.Handle, &l.Kind, &l.CreatedBy, &l.Data, &l.CreatedAt, &l.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoLoginLink
@@ -99,7 +99,7 @@ func (s *Store) DropLoginLink(ctx context.Context, code string) error {
 
 // ListLoginLinks — живые ссылки входа всех аккаунтов (админка): кому, какая, кто выписал, до когда.
 func (s *Store) ListLoginLinks(ctx context.Context) ([]LoginLink, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE expires_at > ? AND kind <> 'email' ORDER BY created_at DESC, handle`, now())
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE expires_at > ? AND kind <> 'email' ORDER BY created_at DESC, handle`, now())
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (s *Store) ListLoginLinks(ctx context.Context) ([]LoginLink, error) {
 // LatestLoginLink — самая свежая живая ссылка аккаунта такого вида (nil — нет): например, почта, ждущая подтверждения.
 func (s *Store) LatestLoginLink(ctx context.Context, handle, kind string) (*LoginLink, error) {
 	l := &LoginLink{}
-	err := s.db.QueryRowContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE handle = ? AND kind = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`, handle, kind, now()).
+	err := s.rdb.QueryRowContext(ctx, `SELECT `+loginLinkCols+` FROM login_links WHERE handle = ? AND kind = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`, handle, kind, now()).
 		Scan(&l.Handle, &l.Kind, &l.CreatedBy, &l.Data, &l.CreatedAt, &l.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -144,7 +144,7 @@ func (s *Store) RevokeLoginLinks(ctx context.Context, handle, kind string) (int,
 // (лимит писем на аккаунт: использованная ссылка из счёта выбывает, неоткрытые — копятся).
 func (s *Store) CountLoginLinks(ctx context.Context, handle, kind string, since time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_links WHERE handle = ? AND kind = ? AND created_at >= ?`, handle, kind, since.UTC().Format(time.RFC3339)).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_links WHERE handle = ? AND kind = ? AND created_at >= ?`, handle, kind, since.UTC().Format(time.RFC3339)).Scan(&n)
 	return n, err
 }
 
@@ -167,7 +167,7 @@ func (s *Store) AccountsByEmail(ctx context.Context, email string) ([]Account, e
 	if email == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts
+	rows, err := s.rdb.QueryContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts
 		WHERE lower(email) = ? AND bot_owner = '' AND disabled_at IS NULL ORDER BY created_at LIMIT 10`, email)
 	if err != nil {
 		return nil, err

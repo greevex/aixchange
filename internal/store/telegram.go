@@ -51,7 +51,7 @@ func (s *Store) NewTelegramCode(ctx context.Context, handle, kind string, ttl ti
 // UseTelegramCode гасит код и возвращает аккаунт; код отключённого аккаунта не подходит.
 func (s *Store) UseTelegramCode(ctx context.Context, code, kind string) (string, error) {
 	var handle string
-	err := s.db.QueryRowContext(ctx, `SELECT c.handle FROM telegram_codes c JOIN accounts a ON a.handle = c.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT c.handle FROM telegram_codes c JOIN accounts a ON a.handle = c.handle
 		WHERE c.code = ? AND c.kind = ? AND c.expires_at > ? AND `+liveAccount+``, code, kind, now()).Scan(&handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("код не найден или истёк")
@@ -82,7 +82,7 @@ func (s *Store) UnlinkTelegram(ctx context.Context, handle string) error {
 // которому он принадлежал ("" — чат не был привязан).
 func (s *Store) UnlinkTelegramChat(ctx context.Context, chatID int64) (string, error) {
 	var handle string
-	err := s.db.QueryRowContext(ctx, `SELECT handle FROM telegram_chats WHERE chat_id = ?`, chatID).Scan(&handle)
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle FROM telegram_chats WHERE chat_id = ?`, chatID).Scan(&handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -97,7 +97,7 @@ func (s *Store) UnlinkTelegramChat(ctx context.Context, chatID int64) (string, e
 func (s *Store) TelegramChat(ctx context.Context, handle string) (*TelegramChat, error) {
 	c := &TelegramChat{}
 	var dg, notes int
-	err := s.db.QueryRowContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest, t.digest_sent, t.notes FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest, t.digest_sent, t.notes FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
 		WHERE t.handle = ? AND `+liveAccount+``, handle).Scan(&c.Handle, &c.ChatID, &c.Username, &c.LinkedAt, &dg, &c.DigestSent, &notes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -124,7 +124,7 @@ func (s *Store) SetTelegramNotes(ctx context.Context, handle string, on bool) er
 
 // ListDigestChats — чаты, которые ждут дайджест (без отключённых аккаунтов).
 func (s *Store) ListDigestChats(ctx context.Context) ([]TelegramChat, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest_sent FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
+	rows, err := s.rdb.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at, t.digest_sent FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
 		WHERE t.digest = 1 AND `+liveAccount+` ORDER BY t.handle`)
 	if err != nil {
 		return nil, err
@@ -150,7 +150,7 @@ func (s *Store) MarkDigestSent(ctx context.Context, handle, day string) error {
 // TelegramHandle — аккаунт по чату ("" — чат не привязан или аккаунт отключён).
 func (s *Store) TelegramHandle(ctx context.Context, chatID int64) (string, error) {
 	var h string
-	err := s.db.QueryRowContext(ctx, `SELECT t.handle FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.handle FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
 		WHERE t.chat_id = ? AND `+liveAccount+``, chatID).Scan(&h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -160,7 +160,7 @@ func (s *Store) TelegramHandle(ctx context.Context, chatID int64) (string, error
 
 // ListTelegramAdmins — привязанные чаты администраторов сервиса (без отключённых).
 func (s *Store) ListTelegramAdmins(ctx context.Context) ([]TelegramChat, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
+	rows, err := s.rdb.QueryContext(ctx, `SELECT t.handle, t.chat_id, t.username, t.linked_at FROM telegram_chats t JOIN accounts a ON a.handle = t.handle
 		WHERE a.is_admin = 1 AND `+liveAccount+` ORDER BY t.handle`)
 	if err != nil {
 		return nil, err
@@ -185,7 +185,7 @@ func (s *Store) RememberTelegramMsg(ctx context.Context, chatID, msgID int64, hu
 
 // TelegramMsg — письмо, которому соответствует сообщение бота.
 func (s *Store) TelegramMsg(ctx context.Context, chatID, msgID int64) (hub, file string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT hub, file FROM telegram_msgs WHERE chat_id = ? AND message_id = ?`, chatID, msgID).Scan(&hub, &file)
+	err = s.rdb.QueryRowContext(ctx, `SELECT hub, file FROM telegram_msgs WHERE chat_id = ? AND message_id = ?`, chatID, msgID).Scan(&hub, &file)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
@@ -195,7 +195,7 @@ func (s *Store) TelegramMsg(ctx context.Context, chatID, msgID int64) (hub, file
 // NotifyCursor — до какого seq хаба уведомления уже разосланы (-1 — курсора ещё нет).
 func (s *Store) NotifyCursor(ctx context.Context, hub string) (int64, error) {
 	var seq int64
-	err := s.db.QueryRowContext(ctx, `SELECT seq FROM notify_cursors WHERE hub = ?`, hub).Scan(&seq)
+	err := s.rdb.QueryRowContext(ctx, `SELECT seq FROM notify_cursors WHERE hub = ?`, hub).Scan(&seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return -1, nil
 	}
@@ -212,7 +212,7 @@ func (s *Store) SetNotifyCursor(ctx context.Context, hub string, seq int64) erro
 // у другого бота своя нумерация апдейтов, чужой offset заставил бы его молча пропускать сообщения.
 func (s *Store) TelegramOffset(ctx context.Context, bot int64) (int64, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM telegram_state WHERE key = ?`, "offset:"+strconv.FormatInt(bot, 10)).Scan(&v)
+	err := s.rdb.QueryRowContext(ctx, `SELECT value FROM telegram_state WHERE key = ?`, "offset:"+strconv.FormatInt(bot, 10)).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -232,7 +232,7 @@ func (s *Store) SetTelegramOffset(ctx context.Context, bot, offset int64) error 
 
 // HubSeqs — текущий seq каждого хаба.
 func (s *Store) HubSeqs(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT slug, seq FROM hubs`)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT slug, seq FROM hubs`)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +251,7 @@ func (s *Store) HubSeqs(ctx context.Context) (map[string]int64, error) {
 
 // ListMessagesSince — письма хаба, созданные в (since, upto], по порядку появления.
 func (s *Store) ListMessagesSince(ctx context.Context, hub string, since, upto int64) ([]MessageRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha
 		FROM messages WHERE hub = ? AND seq_created > ? AND seq_created <= ? ORDER BY seq_created`, hub, since, upto)
 	if err != nil {
 		return nil, err
@@ -273,7 +273,7 @@ func (s *Store) ListMessagesSince(ctx context.Context, hub string, since, upto i
 // FindTokenID — id живого токена аккаунта по имени ("" — нет).
 func (s *Store) FindTokenID(ctx context.Context, handle, name string) (string, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM tokens WHERE handle = ? AND name = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`, handle, name).Scan(&id)
+	err := s.rdb.QueryRowContext(ctx, `SELECT id FROM tokens WHERE handle = ? AND name = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`, handle, name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -294,7 +294,7 @@ func (s *Store) UnmuteHub(ctx context.Context, handle, hub string) error {
 
 // MutedHubs — заглушённые хабы участника.
 func (s *Store) MutedHubs(ctx context.Context, handle string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub FROM telegram_mutes WHERE handle = ? ORDER BY hub`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub FROM telegram_mutes WHERE handle = ? ORDER BY hub`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +313,6 @@ func (s *Store) MutedHubs(ctx context.Context, handle string) (map[string]bool, 
 // HubMuted — заглушён ли хаб у участника.
 func (s *Store) HubMuted(ctx context.Context, handle, hub string) bool {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM telegram_mutes WHERE handle = ? AND hub = ?`, handle, hub).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT count(*) FROM telegram_mutes WHERE handle = ? AND hub = ?`, handle, hub).Scan(&n)
 	return n > 0
 }

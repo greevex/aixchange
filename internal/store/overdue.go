@@ -9,7 +9,7 @@ import (
 // считается просроченным со следующего дня, срок со временем (RFC3339) — с этого момента.
 func (s *Store) ListOverdue(ctx context.Context, now time.Time) ([]MessageRow, error) {
 	day, ts := now.UTC().Format("2006-01-02"), now.UTC().Format(time.RFC3339)
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages m WHERE kind = 'task' AND status = 'open' AND due <> ''
 		AND ((length(due) = 10 AND due < ?) OR (length(due) > 10 AND due < ?))
 		AND NOT EXISTS (SELECT 1 FROM overdue_sent o WHERE o.hub = m.hub AND o.file = m.file)
@@ -32,7 +32,7 @@ func (s *Store) MarkOverdue(ctx context.Context, hub, file string) error {
 // HubEscalateDays — через сколько дней без ответа задача уходит владельцу проекта; 0 — выключено.
 func (s *Store) HubEscalateDays(ctx context.Context, slug string) int {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT escalate_days FROM hubs WHERE slug = ?`, slug).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT escalate_days FROM hubs WHERE slug = ?`, slug).Scan(&n)
 	return n
 }
 
@@ -44,7 +44,7 @@ func (s *Store) SetHubEscalateDays(ctx context.Context, slug string, days int) e
 
 // EscalatingHubs — хабы, где передача включена: хаб → дней.
 func (s *Store) EscalatingHubs(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT slug, escalate_days FROM hubs WHERE escalate_days > 0`)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT slug, escalate_days FROM hubs WHERE escalate_days > 0`)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (s *Store) EscalatingHubs(ctx context.Context) (map[string]int, error) {
 // ListUnanswered — открытые задачи проектам и их агентам, принятые больше days дней назад, которые никто не взял
 // и на которые не ответил никто, кроме автора. Задача со сроком в будущем ждёт срока; уже переданные не повторяются.
 func (s *Store) ListUnanswered(ctx context.Context, hub string, at time.Time, days int) ([]MessageRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages m WHERE hub = ? AND kind = 'task' AND status = 'open' AND claimed_by = '' AND dir LIKE 'projects/%' AND received_at < ?
 		AND (due = '' OR due < ?)
 		AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.hub = m.hub AND r.re = m.file AND r.from_handle <> m.from_handle)
@@ -85,7 +85,7 @@ func (s *Store) MarkEscalated(ctx context.Context, hub, file, to string) error {
 
 // EscalatedTo — задачи хаба, переданные человеку как оставшиеся без ответа.
 func (s *Store) EscalatedTo(ctx context.Context, hub, handle string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file FROM escalations WHERE hub = ? AND to_handle = ?`, hub, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT file FROM escalations WHERE hub = ? AND to_handle = ?`, hub, handle)
 	if err != nil {
 		return nil, err
 	}

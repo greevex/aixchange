@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL
 // VaultMeta — служебное значение vault (отпечаток ключа); "" — не записано.
 func (s *Store) VaultMeta(ctx context.Context, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM vault_meta WHERE key = ?`, key).Scan(&v)
+	err := s.rdb.QueryRowContext(ctx, `SELECT value FROM vault_meta WHERE key = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -43,7 +43,7 @@ func (s *Store) InitVaultMeta(ctx context.Context, key, value string) (string, e
 // nil — живых нет. По нему проверяется ключ vault, пока отпечатка ещё нет.
 func (s *Store) LiveCiphertext(ctx context.Context) ([]byte, error) {
 	var c []byte
-	err := s.db.QueryRowContext(ctx, `SELECT ciphertext FROM secrets WHERE revoked_at IS NULL AND length(ciphertext) > 0 AND expires_at > ? AND (once = 0 OR reads = 0)
+	err := s.rdb.QueryRowContext(ctx, `SELECT ciphertext FROM secrets WHERE revoked_at IS NULL AND length(ciphertext) > 0 AND expires_at > ? AND (once = 0 OR reads = 0)
 		ORDER BY created_at DESC LIMIT 1`, now()).Scan(&c)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -55,7 +55,7 @@ func (s *Store) LiveCiphertext(ctx context.Context) ([]byte, error) {
 // заводит себе сам, поэтому секрет проекта читают те, кто был на проекте, когда секрет положили.
 func (s *Store) HadSlot(ctx context.Context, hub, project, handle, at string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM slots WHERE hub = ? AND project = ? AND handle = ? AND created_at <= ?`, hub, project, handle, at).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM slots WHERE hub = ? AND project = ? AND handle = ? AND created_at <= ?`, hub, project, handle, at).Scan(&n)
 	return n > 0, err
 }
 
@@ -120,7 +120,7 @@ func (s *Store) PutSecret(ctx context.Context, sec *Secret) error {
 
 // GetSecret — секрет с шифртекстом (включая истёкшие и отозванные — решает вызывающий).
 func (s *Store) GetSecret(ctx context.Context, id string) (*Secret, error) {
-	return scanSecret(s.db.QueryRowContext(ctx, `SELECT `+secretCols+`, ciphertext FROM secrets WHERE id = ?`, id), true)
+	return scanSecret(s.rdb.QueryRowContext(ctx, `SELECT `+secretCols+`, ciphertext FROM secrets WHERE id = ?`, id), true)
 }
 
 // ClaimSecretRead засчитывает чтение одним UPDATE с условием «не отозван, не истёк, одноразовый ещё не прочитан»:
@@ -149,7 +149,7 @@ func (s *Store) ClaimSecretRead(ctx context.Context, id, handle, device string) 
 
 // ListSecrets — живые секреты хаба (без шифртекста): не отозванные, не истёкшие, одноразовые — ещё не прочитанные.
 func (s *Store) ListSecrets(ctx context.Context, hub string) ([]Secret, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+secretCols+` FROM secrets WHERE hub = ? AND revoked_at IS NULL AND expires_at > ? AND (once = 0 OR reads = 0) ORDER BY created_at DESC`, hub, now())
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+secretCols+` FROM secrets WHERE hub = ? AND revoked_at IS NULL AND expires_at > ? AND (once = 0 OR reads = 0) ORDER BY created_at DESC`, hub, now())
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (s *Store) ListSecrets(ctx context.Context, hub string) ([]Secret, error) {
 
 // SecretReads — журнал чтений секрета.
 func (s *Store) SecretReads(ctx context.Context, id string) ([]SecretRead, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT handle, device, at FROM secret_reads WHERE secret_id = ? ORDER BY id`, id)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT handle, device, at FROM secret_reads WHERE secret_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func (s *Store) RevokeSecret(ctx context.Context, id string) error {
 // CountActiveSecrets — живых секретов от аккаунта (для лимита активных секретов).
 func (s *Store) CountActiveSecrets(ctx context.Context, handle string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE from_handle = ? AND revoked_at IS NULL AND expires_at > ? AND (once = 0 OR reads = 0)`, handle, now()).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE from_handle = ? AND revoked_at IS NULL AND expires_at > ? AND (once = 0 OR reads = 0)`, handle, now()).Scan(&n)
 	return n, err
 }
 

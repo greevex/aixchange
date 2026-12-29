@@ -62,14 +62,14 @@ func (s *Store) DeleteGroup(ctx context.Context, name string) error {
 // GetGroup — группа с составом и хабами; nil — нет такой.
 func (s *Store) GetGroup(ctx context.Context, name string) (*Group, error) {
 	g := &Group{}
-	err := s.db.QueryRowContext(ctx, `SELECT name, title, sso_name FROM groups WHERE name = ?`, name).Scan(&g.Name, &g.Title, &g.SSOName)
+	err := s.rdb.QueryRowContext(ctx, `SELECT name, title, sso_name FROM groups WHERE name = ?`, name).Scan(&g.Name, &g.Title, &g.SSOName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT m.handle, COALESCE(a.name, ''), MAX(m.source = 'manual'), MAX(m.source = 'sso') FROM group_members m
+	rows, err := s.rdb.QueryContext(ctx, `SELECT m.handle, COALESCE(a.name, ''), MAX(m.source = 'manual'), MAX(m.source = 'sso') FROM group_members m
 		LEFT JOIN accounts a ON a.handle = m.handle WHERE m.grp = ? GROUP BY m.handle ORDER BY m.handle`, name)
 	if err != nil {
 		return nil, err
@@ -86,7 +86,7 @@ func (s *Store) GetGroup(ctx context.Context, name string) (*Group, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	hubs, err := s.db.QueryContext(ctx, `SELECT hub, role FROM group_hubs WHERE grp = ? ORDER BY hub`, name)
+	hubs, err := s.rdb.QueryContext(ctx, `SELECT hub, role FROM group_hubs WHERE grp = ? ORDER BY hub`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 }
 
 func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.rdb.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (s *Store) SetGroupHub(ctx context.Context, group, hub, role string) error 
 
 // GroupHubsOf — хабы, положенные человеку по его группам: хаб → роль (старшая из групп).
 func (s *Store) GroupHubsOf(ctx context.Context, handle string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.hub, MAX(h.role = 'admin') FROM group_hubs h JOIN group_members m ON m.grp = h.grp
+	rows, err := s.rdb.QueryContext(ctx, `SELECT h.hub, MAX(h.role = 'admin') FROM group_hubs h JOIN group_members m ON m.grp = h.grp
 		JOIN hubs x ON x.slug = h.hub WHERE m.handle = ? GROUP BY h.hub`, handle)
 	if err != nil {
 		return nil, err
@@ -229,7 +229,7 @@ func (s *Store) GroupHubsOf(ctx context.Context, handle string) (map[string]stri
 
 // ViaGroup — участия, полученные через группы: хаб → роль. Вступивший сам или по приглашению сюда не входит.
 func (s *Store) ViaGroup(ctx context.Context, handle string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, role FROM memberships WHERE handle = ? AND via = 'group' AND left_at IS NULL`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, role FROM memberships WHERE handle = ? AND via = 'group' AND left_at IS NULL`, handle)
 	if err != nil {
 		return nil, err
 	}

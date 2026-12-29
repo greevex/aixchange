@@ -73,7 +73,7 @@ func (s *Store) PeekPairingCode(ctx context.Context, code string) *Pairing {
 	p := &Pairing{Code: strings.ToUpper(strings.TrimSpace(code))}
 	var exp string
 	var used sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT handle, hub, project, agent, days, expires_at, used_at FROM pairing_codes WHERE code = ?`, p.Code).Scan(&p.Handle, &p.Hub, &p.Project, &p.Agent, &p.Days, &exp, &used)
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle, hub, project, agent, days, expires_at, used_at FROM pairing_codes WHERE code = ?`, p.Code).Scan(&p.Handle, &p.Hub, &p.Project, &p.Agent, &p.Days, &exp, &used)
 	if err != nil || used.Valid {
 		return nil
 	}
@@ -128,7 +128,7 @@ type Device struct {
 
 // ListDevices — живые токены аккаунта.
 func (s *Store) ListDevices(ctx context.Context, handle string) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent, expires_at, scope FROM tokens t WHERE handle = ? AND `+liveToken+` ORDER BY created_at`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent, expires_at, scope FROM tokens t WHERE handle = ? AND `+liveToken+` ORDER BY created_at`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (s *Store) ListDevices(ctx context.Context, handle string) ([]Device, error
 
 // ListHubDevices — устройства всех участников хаба (присутствие).
 func (s *Store) ListHubDevices(ctx context.Context, hub string) (map[string][]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.handle, t.id, t.name, t.kind, t.hub, t.created_at, COALESCE(t.last_used_at, ''), t.agent
+	rows, err := s.rdb.QueryContext(ctx, `SELECT t.handle, t.id, t.name, t.kind, t.hub, t.created_at, COALESCE(t.last_used_at, ''), t.agent
 		FROM tokens t JOIN memberships m ON m.handle = t.handle AND m.hub = ? AND m.left_at IS NULL
 		WHERE t.revoked_at IS NULL AND (t.hub = '' OR t.hub = ?) ORDER BY t.handle, t.created_at`, hub, hub)
 	if err != nil {
@@ -168,7 +168,7 @@ func (s *Store) ListHubDevices(ctx context.Context, hub string) (map[string][]De
 // GetTokenByID — живой токен по id (для cookie-сессии веба).
 func (s *Store) GetTokenByID(ctx context.Context, id string) (*Token, error) {
 	t := &Token{}
-	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
 		WHERE t.id = ? AND `+liveToken+` AND `+liveAccount, id).Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent, &t.Scope, &t.ExpiresAt)
 	if err != nil {
 		return nil, err
@@ -209,7 +209,7 @@ func (s *Store) NewInvite(ctx context.Context, hub, role, createdBy string, ttl 
 // GetInvite — живое приглашение или ошибка.
 func (s *Store) GetInvite(ctx context.Context, code string) (*Invite, error) {
 	inv := &Invite{}
-	err := s.db.QueryRowContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE code = ?`, code).
+	err := s.rdb.QueryRowContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE code = ?`, code).
 		Scan(&inv.Code, &inv.Hub, &inv.Role, &inv.ExpiresAt, &inv.CreatedBy, &inv.MaxUses, &inv.Uses, &inv.Handle)
 	if err != nil {
 		return nil, errors.New("приглашение не найдено")
@@ -231,7 +231,7 @@ func (s *Store) UseInvite(ctx context.Context, code string) error {
 
 // ListInvites — живые приглашения хаба.
 func (s *Store) ListInvites(ctx context.Context, hub string) ([]Invite, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE hub = ? AND expires_at > ? ORDER BY created_at DESC`, hub, now())
+	rows, err := s.rdb.QueryContext(ctx, `SELECT code, hub, role, expires_at, created_by, max_uses, uses, handle FROM invites WHERE hub = ? AND expires_at > ? ORDER BY created_at DESC`, hub, now())
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (s *Store) NewWebSession(ctx context.Context, handle, name string) (string,
 func (s *Store) GetWebSession(ctx context.Context, id string) (*WebSession, error) {
 	ws := &WebSession{}
 	var created, used, botOwner string
-	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.created_at, COALESCE(t.last_used_at, ''), a.bot_owner
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.created_at, COALESCE(t.last_used_at, ''), a.bot_owner
 		FROM tokens t JOIN accounts a ON a.handle = t.handle
 		WHERE t.id = ? AND t.scope = '' AND `+liveToken+` AND a.disabled_at IS NULL AND NOT `+ssoPaused("a"), id).
 		Scan(&ws.ID, &ws.Handle, &ws.Name, &ws.Kind, &ws.Hub, &ws.Agent, &created, &used, &botOwner)
@@ -315,7 +315,7 @@ func (s *Store) TouchWebSession(ctx context.Context, id string, at time.Time) er
 
 // ListWebSessions — живые веб-сессии аккаунта, свежие сверху.
 func (s *Store) ListWebSessions(ctx context.Context, handle string) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent FROM tokens
+	rows, err := s.rdb.QueryContext(ctx, `SELECT id, name, kind, hub, created_at, COALESCE(last_used_at, ''), agent FROM tokens
 		WHERE handle = ? AND kind = 'web' AND revoked_at IS NULL ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC`, handle)
 	if err != nil {
 		return nil, err
@@ -380,7 +380,7 @@ func (s *Store) UnclaimInvite(ctx context.Context, code string) error {
 // ждёт своего человека, заводить на него бота нельзя.
 func (s *Store) InviteReserves(ctx context.Context, handle string) bool {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE handle <> '' AND lower(handle) = lower(?) AND expires_at > ? AND (max_uses = 0 OR uses < max_uses)`, handle, now()).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE handle <> '' AND lower(handle) = lower(?) AND expires_at > ? AND (max_uses = 0 OR uses < max_uses)`, handle, now()).Scan(&n)
 	return n > 0
 }
 
@@ -388,14 +388,14 @@ func (s *Store) InviteReserves(ctx context.Context, handle string) bool {
 // «Bob» и «bob» — разные строки в базе, но один человек для всех, кто читает адрес глазами.
 func (s *Store) AccountLike(ctx context.Context, handle string) string {
 	var h string
-	_ = s.db.QueryRowContext(ctx, `SELECT handle FROM accounts WHERE lower(handle) = lower(?) ORDER BY created_at LIMIT 1`, handle).Scan(&h)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT handle FROM accounts WHERE lower(handle) = lower(?) ORDER BY created_at LIMIT 1`, handle).Scan(&h)
 	return h
 }
 
 // PeekTelegramCode — аккаунт живого кода Telegram; код не гасится (страница подтверждения входа).
 func (s *Store) PeekTelegramCode(ctx context.Context, code, kind string) (string, error) {
 	var handle string
-	err := s.db.QueryRowContext(ctx, `SELECT handle FROM telegram_codes WHERE code = ? AND kind = ? AND expires_at > ?`, code, kind, now()).Scan(&handle)
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle FROM telegram_codes WHERE code = ? AND kind = ? AND expires_at > ?`, code, kind, now()).Scan(&handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errors.New("код не найден или истёк")
 	}
@@ -418,7 +418,7 @@ func (s *Store) SetWebCutoff(ctx context.Context, handle string, at time.Time) e
 // WebCutoff — момент последнего «выйти везде» (нулевой — не было).
 func (s *Store) WebCutoff(ctx context.Context, handle string) time.Time {
 	var at string
-	_ = s.db.QueryRowContext(ctx, `SELECT at FROM web_cutoff WHERE handle = ?`, handle).Scan(&at)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT at FROM web_cutoff WHERE handle = ?`, handle).Scan(&at)
 	t, _ := time.Parse(time.RFC3339, at)
 	return t
 }

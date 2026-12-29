@@ -53,7 +53,7 @@ func (s *Store) migrateInbox() error {
 // ещё не было, берётся прежний курсор устройства (до версии 0.6 он был один на все проекты машины).
 func (s *Store) SlotCursor(ctx context.Context, device, hub, project string) (int64, error) {
 	var seq int64
-	err := s.db.QueryRowContext(ctx, `SELECT last_seq FROM cursors_slot WHERE device = ? AND hub = ? AND project = ?`, device, hub, project).Scan(&seq)
+	err := s.rdb.QueryRowContext(ctx, `SELECT last_seq FROM cursors_slot WHERE device = ? AND hub = ? AND project = ?`, device, hub, project).Scan(&seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.DeviceCursor(ctx, device, hub)
 	}
@@ -110,7 +110,7 @@ func (s *Store) PutAttachment(ctx context.Context, hub, file, name, path string,
 
 // ListAttachments — вложения письма, где бы оно сейчас ни лежало (после claim файлы остаются в прежнем каталоге).
 func (s *Store) ListAttachments(ctx context.Context, hub, file string) ([]AttachmentRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, name, path, size, by FROM attachments WHERE hub = ? AND file = ? ORDER BY name`, hub, file)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, name, path, size, by FROM attachments WHERE hub = ? AND file = ? ORDER BY name`, hub, file)
 	if err != nil {
 		return nil, err
 	}
@@ -128,10 +128,10 @@ func (s *Store) ListAttachments(ctx context.Context, hub, file string) ([]Attach
 
 // CountAttachmentRows — сколько вложений хаба в индексе (0 при непустом messages.attachments — индекс пора наполнить).
 func (s *Store) CountAttachmentRows(ctx context.Context, hub string) (rows, counted int, err error) {
-	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM attachments WHERE hub = ?`, hub).Scan(&rows); err != nil {
+	if err = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM attachments WHERE hub = ?`, hub).Scan(&rows); err != nil {
 		return
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(attachments), 0) FROM messages WHERE hub = ?`, hub).Scan(&counted)
+	err = s.rdb.QueryRowContext(ctx, `SELECT COALESCE(SUM(attachments), 0) FROM messages WHERE hub = ?`, hub).Scan(&counted)
 	return
 }
 
@@ -152,7 +152,7 @@ func (s *Store) ListSentTasks(ctx context.Context, hub, handle string, project *
 		q += ` AND m.from_project = ?`
 		args = append(args, *project)
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY m.date, m.file`, args...)
+	rows, err := s.rdb.QueryContext(ctx, q+` ORDER BY m.date, m.file`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (s *Store) ListSentTasks(ctx context.Context, hub, handle string, project *
 
 // HubsWithFile — хабы участника, в которых есть письмо с таким именем файла.
 func (s *Store) HubsWithFile(ctx context.Context, handle, file string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.hub FROM messages m JOIN memberships ms ON ms.hub = m.hub AND ms.handle = ? AND ms.left_at IS NULL
+	rows, err := s.rdb.QueryContext(ctx, `SELECT m.hub FROM messages m JOIN memberships ms ON ms.hub = m.hub AND ms.handle = ? AND ms.left_at IS NULL
 		WHERE m.file = ? ORDER BY m.hub`, handle, file)
 	if err != nil {
 		return nil, err
@@ -199,7 +199,7 @@ func (s *Store) RetireHandle(ctx context.Context, handle string) error {
 // HandleRetired — логин принадлежал удалённому аккаунту.
 func (s *Store) HandleRetired(ctx context.Context, handle string) bool {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM retired_handles WHERE handle = ?`, handle).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM retired_handles WHERE handle = ?`, handle).Scan(&n)
 	return n > 0
 }
 
@@ -264,7 +264,7 @@ func (s *Store) Purge(ctx context.Context) (map[string]int64, error) {
 
 // WebSeen — до какого seq каждого хаба человек видел списки на сайте (прошлый визит); пусто — ещё не заходил.
 func (s *Store) WebSeen(ctx context.Context, handle string) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, seq FROM web_seen WHERE handle = ?`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, seq FROM web_seen WHERE handle = ?`, handle)
 	if err != nil {
 		return nil, err
 	}

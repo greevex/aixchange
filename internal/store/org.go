@@ -61,7 +61,7 @@ const liveToken = `t.revoked_at IS NULL AND (t.expires_at = '' OR t.expires_at >
 
 // Settings — все настройки организации (ключ → значение); незаданных ключей нет.
 func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT key, value FROM settings`)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]AuditRow, error
 	if f.Limit <= 0 {
 		f.Limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, f.Limit)...)
+	rows, err := s.rdb.QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, f.Limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +216,7 @@ func (s *Store) ExpiredTokens(ctx context.Context) (int64, error) {
 // TokenExpiry — срок токена ("" — бессрочный или токена нет).
 func (s *Store) TokenExpiry(ctx context.Context, id string) string {
 	var exp string
-	if err := s.db.QueryRowContext(ctx, `SELECT expires_at FROM tokens WHERE id = ?`, id).Scan(&exp); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := s.rdb.QueryRowContext(ctx, `SELECT expires_at FROM tokens WHERE id = ?`, id).Scan(&exp); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ""
 	}
 	return exp
@@ -232,7 +232,7 @@ const agentCtlCols = `handle, project, stopped_at, stopped_by, reason, budget`
 
 func (s *Store) agentCtl(ctx context.Context, where string, args ...any) (*AgentCtl, error) {
 	c := &AgentCtl{}
-	err := s.db.QueryRowContext(ctx, `SELECT `+agentCtlCols+` FROM agent_ctl WHERE `+where, args...).
+	err := s.rdb.QueryRowContext(ctx, `SELECT `+agentCtlCols+` FROM agent_ctl WHERE `+where, args...).
 		Scan(&c.Handle, &c.Project, &c.StoppedAt, &c.StoppedBy, &c.Reason, &c.Budget)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -252,7 +252,7 @@ func (s *Store) AgentStopped(ctx context.Context, handle, project string) (*Agen
 
 // ListAgentCtl — все записи человека: агент → запись.
 func (s *Store) ListAgentCtl(ctx context.Context, handle string) (map[string]AgentCtl, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentCtlCols+` FROM agent_ctl WHERE handle = ?`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+agentCtlCols+` FROM agent_ctl WHERE handle = ?`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (s *Store) SetAgentBudget(ctx context.Context, handle, project string, budg
 // CountAgentDay — сколько писем агент отправил сегодня (UTC) во все хабы, по времени приёма.
 func (s *Store) CountAgentDay(ctx context.Context, handle, project string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE from_handle = ? AND from_project = ? AND received_at >= ?`,
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE from_handle = ? AND from_project = ? AND received_at >= ?`,
 		handle, project, time.Now().UTC().Format("2006-01-02")).Scan(&n)
 	return n, err
 }
