@@ -25,7 +25,7 @@ const ssoCols = `issuer, subject, handle, email, name, linked_at, last_login_at`
 
 func (s *Store) ssoIdentity(ctx context.Context, where string, args ...any) *SSOIdentity {
 	i := &SSOIdentity{}
-	err := s.db.QueryRowContext(ctx, `SELECT `+ssoCols+` FROM sso_identities WHERE `+where, args...).
+	err := s.rdb.QueryRowContext(ctx, `SELECT `+ssoCols+` FROM sso_identities WHERE `+where, args...).
 		Scan(&i.Issuer, &i.Subject, &i.Handle, &i.Email, &i.Name, &i.LinkedAt, &i.LastLoginAt)
 	if err != nil {
 		return nil
@@ -92,7 +92,7 @@ func (s *Store) ResetSSOUntil(ctx context.Context, handle string) error {
 // логин; "" — дело не в этом.
 func (s *Store) TokenPaused(ctx context.Context, tok string) string {
 	var h string
-	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN a.bot_owner IN ('', 'cli') THEN a.handle ELSE a.bot_owner END FROM tokens t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT CASE WHEN a.bot_owner IN ('', 'cli') THEN a.handle ELSE a.bot_owner END FROM tokens t JOIN accounts a ON a.handle = t.handle
 		LEFT JOIN accounts o ON o.handle = a.bot_owner
 		WHERE t.hash = ? AND `+liveToken+` AND a.disabled_at IS NULL AND (`+ssoPaused("a")+` OR (o.handle IS NOT NULL AND o.disabled_at IS NULL AND `+ssoPaused("o")+`))`, hashToken(tok)).Scan(&h)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -108,6 +108,6 @@ func ssoPaused(alias string) string {
 // CountAdmins — сколько действующих администраторов сервиса.
 func (s *Store) CountAdmins(ctx context.Context) int {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE is_admin = 1 AND disabled_at IS NULL`).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE is_admin = 1 AND disabled_at IS NULL`).Scan(&n)
 	return n
 }

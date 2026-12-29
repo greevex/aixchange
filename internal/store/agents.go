@@ -71,7 +71,7 @@ func (s *Store) PutAgent(ctx context.Context, handle, name, title string) error 
 // GetAgent — именованный агент; nil, если такого нет.
 func (s *Store) GetAgent(ctx context.Context, handle, name string) (*Agent, error) {
 	a := &Agent{}
-	err := s.db.QueryRowContext(ctx, `SELECT handle, name, title, created_at FROM agents WHERE handle = ? AND name = ?`, handle, name).
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle, name, title, created_at FROM agents WHERE handle = ? AND name = ?`, handle, name).
 		Scan(&a.Handle, &a.Name, &a.Title, &a.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -81,7 +81,7 @@ func (s *Store) GetAgent(ctx context.Context, handle, name string) (*Agent, erro
 
 // ListAgents — именованные агенты аккаунта.
 func (s *Store) ListAgents(ctx context.Context, handle string) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT handle, name, title, created_at FROM agents WHERE handle = ? ORDER BY name`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT handle, name, title, created_at FROM agents WHERE handle = ? ORDER BY name`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (s *Store) DeleteAgent(ctx context.Context, handle, name string) error {
 
 // SlotsOf — паспорта агентов человека во всех хабах.
 func (s *Store) SlotsOf(ctx context.Context, handle string) ([]Slot, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, project, handle, repo_url, docs_entry FROM slots WHERE handle = ? ORDER BY project, hub`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, project, handle, repo_url, docs_entry FROM slots WHERE handle = ? ORDER BY project, hub`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -127,13 +127,13 @@ func (s *Store) SlotsOf(ctx context.Context, handle string) ([]Slot, error) {
 // HasSlot — есть ли у человека паспорт агента на проекте в хабе.
 func (s *Store) HasSlot(ctx context.Context, hub, project, handle string) bool {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM slots WHERE hub = ? AND project = ? AND handle = ?`, hub, project, handle).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM slots WHERE hub = ? AND project = ? AND handle = ?`, hub, project, handle).Scan(&n)
 	return n > 0
 }
 
 // AgentLastSent — когда каждый агент человека последний раз писал: проект → дата ("" — письма от человека).
 func (s *Store) AgentLastSent(ctx context.Context, handle string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT from_project, MAX(date), COUNT(*) FROM messages WHERE from_handle = ? GROUP BY from_project`, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT from_project, MAX(date), COUNT(*) FROM messages WHERE from_handle = ? GROUP BY from_project`, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (s *Store) SlotStarted(ctx context.Context, hub, handle, project string) (b
 
 // SeenBy — проекты человека (в т. ч. "" — без проекта), чьи агенты видели письмо: отметка о прочтении или своё письмо.
 func (s *Store) SeenBy(ctx context.Context, hub, handle, file string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project FROM cursors_seen WHERE hub = ? AND handle = ? AND file = ?`, hub, handle, file)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT DISTINCT project FROM cursors_seen WHERE hub = ? AND handle = ? AND file = ?`, hub, handle, file)
 	if err != nil {
 		return nil, err
 	}

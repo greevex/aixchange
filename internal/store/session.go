@@ -29,7 +29,7 @@ func (s *Store) MarkSeen(ctx context.Context, hub, handle, project, addr, file s
 
 // SeenSet — прочитанные файлы слота: ключ "addr/file".
 func (s *Store) SeenSet(ctx context.Context, hub, handle, project string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT addr, file FROM cursors_seen WHERE hub = ? AND handle = ? AND project = ?`, hub, handle, project)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT addr, file FROM cursors_seen WHERE hub = ? AND handle = ? AND project = ?`, hub, handle, project)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (s *Store) SetMute(ctx context.Context, hub, handle, project, file string, 
 
 // MuteSet — заглушённые файлы слота.
 func (s *Store) MuteSet(ctx context.Context, hub, handle, project string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file FROM mutes WHERE hub = ? AND handle = ? AND project = ?`, hub, handle, project)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT file FROM mutes WHERE hub = ? AND handle = ? AND project = ?`, hub, handle, project)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (s *Store) MuteSet(ctx context.Context, hub, handle, project string) (map[s
 // DeviceCursor — последний seq хаба, который видело устройство.
 func (s *Store) DeviceCursor(ctx context.Context, device, hub string) (int64, error) {
 	var seq int64
-	err := s.db.QueryRowContext(ctx, `SELECT last_seq FROM cursors_device WHERE device = ? AND hub = ?`, device, hub).Scan(&seq)
+	err := s.rdb.QueryRowContext(ctx, `SELECT last_seq FROM cursors_device WHERE device = ? AND hub = ?`, device, hub).Scan(&seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -94,7 +94,7 @@ func (s *Store) SetDeviceCursor(ctx context.Context, device, hub string, seq int
 // HubSeq — текущий seq хаба.
 func (s *Store) HubSeq(ctx context.Context, hub string) (int64, error) {
 	var seq int64
-	err := s.db.QueryRowContext(ctx, `SELECT seq FROM hubs WHERE slug = ?`, hub).Scan(&seq)
+	err := s.rdb.QueryRowContext(ctx, `SELECT seq FROM hubs WHERE slug = ?`, hub).Scan(&seq)
 	return seq, err
 }
 
@@ -115,7 +115,7 @@ func (s *Store) ListInbox(ctx context.Context, hub string, dirs []string, since 
 		args = append(args, since)
 	}
 	q += ` ORDER BY date, file`
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.rdb.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func (s *Store) ListInbox(ctx context.Context, hub string, dirs []string, since 
 
 // GetMessage — письмо по имени файла (вне транзакции); nil, если нет.
 func (s *Store) GetMessage(ctx context.Context, hub, file string) (*MessageRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages WHERE hub = ? AND file = ?`, hub, file)
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func (s *Store) GetMessage(ctx context.Context, hub, file string) (*MessageRow, 
 
 // ListThread — письма треда по корню, в хронологическом порядке.
 func (s *Store) ListThread(ctx context.Context, hub, root string) ([]MessageRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages WHERE hub = ? AND (thread_root = ? OR file = ?) ORDER BY date, file`, hub, root, root)
 	if err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func (s *Store) ListThread(ctx context.Context, hub, root string) ([]MessageRow,
 
 // ListSent — открытые письма от участника.
 func (s *Store) ListSent(ctx context.Context, hub, handle string) ([]MessageRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages WHERE hub = ? AND from_handle = ? AND status != 'done' ORDER BY date, file`, hub, handle)
 	if err != nil {
 		return nil, err
@@ -173,7 +173,7 @@ func (s *Store) ListSlots(ctx context.Context, hub, handle string) ([]Slot, erro
 		q += ` AND handle = ?`
 		args = append(args, handle)
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY project, handle`, args...)
+	rows, err := s.rdb.QueryContext(ctx, q+` ORDER BY project, handle`, args...)
 	if err != nil {
 		return nil, err
 	}

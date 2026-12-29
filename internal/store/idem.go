@@ -23,7 +23,7 @@ type Idem struct {
 // GetIdem — результат по ключу (nil, если ключа нет).
 func (s *Store) GetIdem(ctx context.Context, handle, key string) (*Idem, error) {
 	it := &Idem{}
-	err := s.db.QueryRowContext(ctx, `SELECT hub, path, file, fingerprint FROM idem WHERE handle = ? AND key = ?`, handle, key).Scan(&it.Hub, &it.Path, &it.File, &it.Fingerprint)
+	err := s.rdb.QueryRowContext(ctx, `SELECT hub, path, file, fingerprint FROM idem WHERE handle = ? AND key = ?`, handle, key).Scan(&it.Hub, &it.Path, &it.File, &it.Fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

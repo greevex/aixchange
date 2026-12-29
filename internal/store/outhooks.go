@@ -67,7 +67,7 @@ func scanOuthook(sc interface{ Scan(...any) error }) (*Outhook, error) {
 
 // GetOuthook — вебхук по id (nil, если нет).
 func (s *Store) GetOuthook(ctx context.Context, id string) (*Outhook, error) {
-	o, err := scanOuthook(s.db.QueryRowContext(ctx, `SELECT `+outhookCols+` FROM outhooks WHERE id = ?`, id))
+	o, err := scanOuthook(s.rdb.QueryRowContext(ctx, `SELECT `+outhookCols+` FROM outhooks WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -75,7 +75,7 @@ func (s *Store) GetOuthook(ctx context.Context, id string) (*Outhook, error) {
 }
 
 func (s *Store) queryOuthooks(ctx context.Context, where string, args ...any) ([]Outhook, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+outhookCols+` FROM outhooks `+where, args...)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+outhookCols+` FROM outhooks `+where, args...)
 	if err != nil {
 		return nil, err
 	}

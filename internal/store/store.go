@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +21,8 @@ import (
 
 // Store — открытая база.
 type Store struct {
-	db *sql.DB
+	db  *sql.DB // запись и транзакции: одно соединение
+	rdb *sql.DB // чтение вне транзакций: в WAL — свой пул, не ждёт запись; иначе то же, что db
 }
 
 // Open открывает (создаёт) базу и применяет схему.
@@ -42,16 +44,53 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: один писатель; простая и надёжная сериализация
-	s := &Store{db: db}
+	s := &Store{db: db, rdb: db}
 	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.openReaders(dsn); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// Close закрывает базу.
-func (s *Store) Close() error { return s.db.Close() }
+// openReaders заводит пул чтения, если база на деле в WAL: там читатель видит последнее зафиксированное и не ждёт
+// писателя. Без WAL чтение и запись блокируют друг друга — остаётся одно соединение. Режим спрашиваем у базы: SQLite
+// не всегда может включить WAL, который у него попросили, и об этом не сообщает.
+func (s *Store) openReaders(dsn string) error {
+	var mode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		return err
+	}
+	if !strings.EqualFold(mode, "wal") {
+		return nil
+	}
+	rdb, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
+	if err != nil {
+		return err
+	}
+	rdb.SetMaxOpenConns(readConns())
+	s.rdb = rdb
+	return nil
+}
+
+// readConns — соединений на чтение в WAL: AIXCHANGE_SQLITE_READERS, по умолчанию 4.
+func readConns() int {
+	if n, err := strconv.Atoi(os.Getenv("AIXCHANGE_SQLITE_READERS")); err == nil && n > 0 {
+		return n
+	}
+	return 4
+}
+
+// Close закрывает базу. Пишущее соединение — последним: оно переносит журнал WAL в файл базы.
+func (s *Store) Close() error {
+	if s.rdb != s.db {
+		s.rdb.Close()
+	}
+	return s.db.Close()
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (
@@ -158,13 +197,13 @@ func (s *Store) CreateAccount(ctx context.Context, handle, name, email string) e
 // GetAccount возвращает аккаунт или ошибку sql.ErrNoRows.
 func (s *Store) GetAccount(ctx context.Context, handle string) (*Account, error) {
 	a := &Account{}
-	err := s.db.QueryRowContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts WHERE handle = ?`, handle).Scan(&a.Handle, &a.Name, &a.Email, &a.BotOwner)
+	err := s.rdb.QueryRowContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts WHERE handle = ?`, handle).Scan(&a.Handle, &a.Name, &a.Email, &a.BotOwner)
 	return a, err
 }
 
 // ListBots — боты, заведённые владельцем (accounts.bot_owner).
 func (s *Store) ListBots(ctx context.Context, owner string) ([]Account, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts WHERE bot_owner = ? AND disabled_at IS NULL ORDER BY created_at`, owner)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT handle, name, email, bot_owner FROM accounts WHERE bot_owner = ? AND disabled_at IS NULL ORDER BY created_at`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +269,7 @@ var liveAccount = `a.disabled_at IS NULL AND NOT ` + ssoPaused("a") + ` AND (a.b
 // LookupToken находит живой токен по значению (аккаунт не отключён; у бота — и его владелец).
 func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 	t := &Token{}
-	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.id, t.handle, t.name, t.kind, t.hub, t.agent, t.scope, t.expires_at FROM tokens t JOIN accounts a ON a.handle = t.handle
 		WHERE t.hash = ? AND `+liveToken+` AND `+liveAccount, hashToken(tok)).
 		Scan(&t.ID, &t.Handle, &t.Name, &t.Kind, &t.Hub, &t.Agent, &t.Scope, &t.ExpiresAt)
 	if err != nil {
@@ -246,7 +285,7 @@ func (s *Store) LookupToken(ctx context.Context, tok string) (*Token, error) {
 // TokenOwner — чей это живой токен (для лимита запросов на аккаунт); использование не отмечает.
 func (s *Store) TokenOwner(ctx context.Context, tok string) (string, bool) {
 	var h string
-	err := s.db.QueryRowContext(ctx, `SELECT t.handle FROM tokens t JOIN accounts a ON a.handle = t.handle
+	err := s.rdb.QueryRowContext(ctx, `SELECT t.handle FROM tokens t JOIN accounts a ON a.handle = t.handle
 		WHERE t.hash = ? AND `+liveToken+` AND `+liveAccount, hashToken(tok)).Scan(&h)
 	return h, err == nil
 }
@@ -270,7 +309,7 @@ func (s *Store) CreateHub(ctx context.Context, slug, name, history string) error
 // GetHub возвращает хаб или sql.ErrNoRows.
 func (s *Store) GetHub(ctx context.Context, slug string) (*Hub, error) {
 	h := &Hub{}
-	err := s.db.QueryRowContext(ctx, `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget, kind FROM hubs WHERE slug = ?`, slug).
+	err := s.rdb.QueryRowContext(ctx, `SELECT slug, name, history, secrets_policy, indexed_commit, contract, thread_limit, epoch, seq, daily_budget, kind FROM hubs WHERE slug = ?`, slug).
 		Scan(&h.Slug, &h.Name, &h.History, &h.SecretsPolicy, &h.IndexedCommit, &h.Contract, &h.ThreadLimit, &h.Epoch, &h.Seq, &h.DailyBudget, &h.Kind)
 	return h, err
 }
@@ -284,7 +323,7 @@ func (s *Store) ListHubs(ctx context.Context, handle string) ([]Hub, error) {
 		     FROM hubs h JOIN memberships m ON m.hub = h.slug WHERE m.handle = ? AND m.left_at IS NULL ORDER BY h.slug`
 		args = append(args, handle)
 	}
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.rdb.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +363,7 @@ func (s *Store) AddMember(ctx context.Context, hub, handle, role string) error {
 func (s *Store) GetMember(ctx context.Context, hub, handle string) (*Member, error) {
 	m := &Member{}
 	var inC int
-	err := s.db.QueryRowContext(ctx, `SELECT hub, handle, role, name, aliases, contact, in_contacts FROM memberships WHERE hub = ? AND handle = ? AND left_at IS NULL`, hub, handle).
+	err := s.rdb.QueryRowContext(ctx, `SELECT hub, handle, role, name, aliases, contact, in_contacts FROM memberships WHERE hub = ? AND handle = ? AND left_at IS NULL`, hub, handle).
 		Scan(&m.Hub, &m.Handle, &m.Role, &m.Name, &m.Aliases, &m.Contact, &inC)
 	m.InContacts = inC == 1
 	return m, err
@@ -332,7 +371,7 @@ func (s *Store) GetMember(ctx context.Context, hub, handle string) (*Member, err
 
 // ListMembers — участники хаба.
 func (s *Store) ListMembers(ctx context.Context, hub string) ([]Member, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.hub, m.handle, m.role, m.name, m.aliases, m.contact, m.in_contacts, COALESCE(a.bot_owner, '')
+	rows, err := s.rdb.QueryContext(ctx, `SELECT m.hub, m.handle, m.role, m.name, m.aliases, m.contact, m.in_contacts, COALESCE(a.bot_owner, '')
 		FROM memberships m LEFT JOIN accounts a ON a.handle = m.handle WHERE m.hub = ? AND m.left_at IS NULL ORDER BY m.handle`, hub)
 	if err != nil {
 		return nil, err
@@ -507,7 +546,7 @@ func (s *Store) ListMessages(ctx context.Context, hub string, limit int) ([]Mess
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, file, dir, from_handle, from_project, to_label, kind, title, date, re, ref, secret, status, claimed_by, thread_root, trust, secret_flag, seq_created, seq_updated, commit_sha, due, attachments
 		FROM messages WHERE hub = ? ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, seq_updated DESC LIMIT ?`, hub, limit)
 	if err != nil {
 		return nil, err
@@ -533,7 +572,7 @@ type Project struct {
 
 // ListProjects — проекты хаба.
 func (s *Store) ListProjects(ctx context.Context, hub string) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, name, repo_url, owner FROM projects WHERE hub = ? ORDER BY name`, hub)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, name, repo_url, owner FROM projects WHERE hub = ? ORDER BY name`, hub)
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +596,7 @@ type Event struct {
 
 // ListEventsSince — события хаба не раньше момента since (для дайджестов).
 func (s *Store) ListEventsSince(ctx context.Context, hub string, since time.Time) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? AND created_at >= ? ORDER BY seq LIMIT 2000`, hub, since.UTC().Format(time.RFC3339))
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? AND created_at >= ? ORDER BY seq LIMIT 2000`, hub, since.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +617,7 @@ func (s *Store) ListEvents(ctx context.Context, hub string, since int64, limit i
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? AND seq > ? ORDER BY seq LIMIT ?`, hub, since, limit)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? AND seq > ? ORDER BY seq LIMIT ?`, hub, since, limit)
 	if err != nil {
 		return nil, err
 	}

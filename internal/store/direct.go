@@ -8,7 +8,7 @@ const KindDirect = "dm"
 // DirectHub — хаб личной переписки a и b (a < b); "" — ещё нет.
 func (s *Store) DirectHub(ctx context.Context, a, b string) string {
 	var slug string
-	_ = s.db.QueryRowContext(ctx, `SELECT hub FROM direct_hubs WHERE a = ? AND b = ?`, a, b).Scan(&slug)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT hub FROM direct_hubs WHERE a = ? AND b = ?`, a, b).Scan(&slug)
 	return slug
 }
 
@@ -31,7 +31,7 @@ func (s *Store) CreateDirectHub(ctx context.Context, slug, name, a, b string) er
 // ShareHub — есть ли у двух людей общий хаб, кроме личной переписки.
 func (s *Store) ShareHub(ctx context.Context, a, b string) bool {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships x JOIN memberships y ON y.hub = x.hub JOIN hubs h ON h.slug = x.hub
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships x JOIN memberships y ON y.hub = x.hub JOIN hubs h ON h.slug = x.hub
 		WHERE x.handle = ? AND y.handle = ? AND x.left_at IS NULL AND y.left_at IS NULL AND h.kind <> ?`, a, b, KindDirect).Scan(&n)
 	return n > 0
 }
@@ -39,7 +39,7 @@ func (s *Store) ShareHub(ctx context.Context, a, b string) bool {
 // DirectPeers — личные переписки человека: хаб → собеседник.
 func (s *Store) DirectPeers(ctx context.Context, handle string) map[string]string {
 	out := map[string]string{}
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, CASE WHEN a = ? THEN b ELSE a END FROM direct_hubs WHERE a = ? OR b = ?`, handle, handle, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, CASE WHEN a = ? THEN b ELSE a END FROM direct_hubs WHERE a = ? OR b = ?`, handle, handle, handle)
 	if err != nil {
 		return out
 	}
@@ -56,6 +56,6 @@ func (s *Store) DirectPeers(ctx context.Context, handle string) map[string]strin
 // CountDirectHubs — сколько личных переписок на сервисе (админке видно число, но не между кем).
 func (s *Store) CountDirectHubs(ctx context.Context) int {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM direct_hubs`).Scan(&n)
+	_ = s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM direct_hubs`).Scan(&n)
 	return n
 }

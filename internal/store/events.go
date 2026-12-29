@@ -12,7 +12,7 @@ func (s *Store) ListRecentEvents(ctx context.Context, hub string, limit int) ([]
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? ORDER BY seq DESC LIMIT ?`, hub, limit)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT hub, seq, type, file, payload, commit_sha, created_at FROM events WHERE hub = ? ORDER BY seq DESC LIMIT ?`, hub, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ func (t *Tx) SlotTimesFromEvents(hub string) error {
 // CountThread — писем в треде с корнем root (включая корень).
 func (s *Store) CountThread(ctx context.Context, hub, root string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE hub = ? AND (thread_root = ? OR file = ?)`, hub, root, root).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE hub = ? AND (thread_root = ? OR file = ?)`, hub, root, root).Scan(&n)
 	return n, err
 }
 
@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS frozen_threads (hub TEXT NOT NULL, root TEXT NOT NULL
 // ThreadFrozen — заморожен ли тред (по корневому письму).
 func (s *Store) ThreadFrozen(ctx context.Context, hub, root string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM frozen_threads WHERE hub = ? AND root = ?`, hub, root).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM frozen_threads WHERE hub = ? AND root = ?`, hub, root).Scan(&n)
 	return n > 0, err
 }
 
@@ -152,7 +152,7 @@ func (s *Store) AfterReindex(ctx context.Context, hub string, seq int64) error {
 // HubApproval — включено ли в хабе одобрение чужих задач для всех.
 func (s *Store) HubApproval(ctx context.Context, slug string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT approval FROM hubs WHERE slug = ?`, slug).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT approval FROM hubs WHERE slug = ?`, slug).Scan(&n)
 	return n == 1, err
 }
 
@@ -165,7 +165,7 @@ func (s *Store) SetHubApproval(ctx context.Context, slug string, on bool) error 
 // MemberApproval — включил ли участник одобрение для своих агентов.
 func (s *Store) MemberApproval(ctx context.Context, hub, handle string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT approval FROM memberships WHERE hub = ? AND handle = ? AND left_at IS NULL`, hub, handle).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT approval FROM memberships WHERE hub = ? AND handle = ? AND left_at IS NULL`, hub, handle).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -187,13 +187,13 @@ func (s *Store) Approve(ctx context.Context, hub, file, handle string) error {
 // Approved — одобрил ли участник задачу.
 func (s *Store) Approved(ctx context.Context, hub, file, handle string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE hub = ? AND file = ? AND handle = ?`, hub, file, handle).Scan(&n)
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE hub = ? AND file = ? AND handle = ?`, hub, file, handle).Scan(&n)
 	return n > 0, err
 }
 
 // ApprovedSet — все одобренные участником файлы хаба.
 func (s *Store) ApprovedSet(ctx context.Context, hub, handle string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file FROM approvals WHERE hub = ? AND handle = ?`, hub, handle)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT file FROM approvals WHERE hub = ? AND handle = ?`, hub, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		{`SELECT COUNT(*) FROM outhooks WHERE enabled = 0`, &st.OuthooksDisabled},
 		{`SELECT COUNT(*) FROM frozen_threads`, &st.FrozenThreads},
 	} {
-		if err := s.db.QueryRowContext(ctx, q.sql).Scan(q.dst); err != nil {
+		if err := s.rdb.QueryRowContext(ctx, q.sql).Scan(q.dst); err != nil {
 			return st, err
 		}
 	}

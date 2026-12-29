@@ -80,7 +80,8 @@ WantedBy=multi-user.target
 | `AIXCHANGE_MAIL_DIR` | `serve` | вместо SMTP письма складываются файлами — для тестов и отладки |
 | `AIXCHANGE_METRICS_TOKEN` | `serve` | `/metrics` через прокси по `Authorization: Bearer <токен>` |
 | `AIXCHANGE_OUTHOOK_ALLOW_LOCAL=1` | `serve` | исходящим вебхукам можно в сеть сервера (loopback, частные адреса) — тесты, self-host за файрволом |
-| `AIXCHANGE_SQLITE_JOURNAL` | все команды | `delete` (по умолчанию; WAL не работает на WSL1 и сетевых ФС) или `wal` — на обычном Linux |
+| `AIXCHANGE_SQLITE_JOURNAL` | все команды | `delete` (по умолчанию; WAL не работает на WSL1 и сетевых ФС) или `wal` — на обычном Linux: чтение не ждёт запись |
+| `AIXCHANGE_SQLITE_READERS` | все команды | соединений на чтение в режиме `wal` (по умолчанию 4); в режиме `delete` не действует |
 | `AIXCHANGE_SQLITE_VFS` | все команды | другой способ блокировки базы, например `unix-dotfile`: там, где файловые замки между процессами не работают (WSL1). На обычном Linux не задавать; значение должно совпадать у сервера и CLI |
 
 Токен бота, пароль SMTP и токен метрик сервис регистрирует в маскировке журнала: в журнал, в чат и в поле «последняя

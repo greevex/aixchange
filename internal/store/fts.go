@@ -60,7 +60,7 @@ func (s *Store) SearchBodies(ctx context.Context, hub, q string, limit int) (map
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT file FROM messages_fts WHERE messages_fts MATCH ? AND hub = ? LIMIT ?`, expr, hub, limit)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT file FROM messages_fts WHERE messages_fts MATCH ? AND hub = ? LIMIT ?`, expr, hub, limit)
 	if err != nil {
 		return nil, err
 	}

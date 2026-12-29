@@ -41,7 +41,7 @@ func scanHook(sc interface{ Scan(...any) error }) (*Hook, error) {
 
 // GetHook — вебхук по id (nil, если нет).
 func (s *Store) GetHook(ctx context.Context, id string) (*Hook, error) {
-	h, err := scanHook(s.db.QueryRowContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE id = ?`, id))
+	h, err := scanHook(s.rdb.QueryRowContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -50,7 +50,7 @@ func (s *Store) GetHook(ctx context.Context, id string) (*Hook, error) {
 
 // ListHooks — вебхуки хаба.
 func (s *Store) ListHooks(ctx context.Context, hub string) ([]Hook, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE hub = ? ORDER BY created_at`, hub)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE hub = ? ORDER BY created_at`, hub)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (s *Store) ListHooks(ctx context.Context, hub string) ([]Hook, error) {
 
 // ListHooksByBot — вебхуки, пишущие от имени бота (во всех хабах).
 func (s *Store) ListHooksByBot(ctx context.Context, bot string) ([]Hook, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE bot = ? ORDER BY created_at`, bot)
+	rows, err := s.rdb.QueryContext(ctx, `SELECT `+hookCols+` FROM webhooks WHERE bot = ? ORDER BY created_at`, bot)
 	if err != nil {
 		return nil, err
 	}
