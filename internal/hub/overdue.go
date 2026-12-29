@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/greevex/aixchange/internal/store"
 )
 
 // OverdueTick находит открытые задачи с прошедшим сроком, пишет событие task.overdue (лента, исходящие
-// вебхуки, ожидающие агенты) и сообщает автору и взявшему в Telegram — один раз на задачу. Возвращает число задач.
+// вебхуки, ожидающие агенты) и сообщает в Telegram автору и тому, за кем задача (overdueHolder), — один раз на
+// задачу. Возвращает число задач.
 func (s *Service) OverdueTick(ctx context.Context, now time.Time) int {
 	rows, err := s.Store.ListOverdue(ctx, now)
 	if err != nil {
@@ -41,7 +44,7 @@ func (s *Service) OverdueTick(ctx context.Context, now time.Time) int {
 		}
 		text += " " + s.ServiceURL + "/h/" + row.Hub + "/m/" + row.File
 		sent := map[string]bool{}
-		for _, h := range []string{row.FromHandle, strings.SplitN(row.ClaimedBy, "/", 2)[0]} {
+		for _, h := range []string{row.FromHandle, s.overdueHolder(ctx, row)} {
 			if h == "" || sent[h] {
 				continue
 			}
@@ -50,4 +53,33 @@ func (s *Service) OverdueTick(ctx context.Context, now time.Time) int {
 		}
 	}
 	return n
+}
+
+// overdueHolder — за кем просроченная задача: взявший, а если её никто не взял — адресат (сам или его агент), у задачи
+// проекту — владелец проекта. Адресат и владелец — только действующие участники хаба: их имена в адресе и в карточке
+// проекта переживают уход человека. "" — задача всем или проекту без владельца: сообщение получит один автор.
+func (s *Service) overdueHolder(ctx context.Context, row store.MessageRow) string {
+	if row.ClaimedBy != "" {
+		return strings.SplitN(row.ClaimedBy, "/", 2)[0]
+	}
+	loc, ok := ParsePath(row.Dir + "/" + row.File)
+	if !ok {
+		return ""
+	}
+	who := loc.User
+	if who == "" && loc.Project != "" {
+		projects, _ := s.Store.ListProjects(ctx, row.Hub)
+		for _, p := range projects {
+			if p.Name == loc.Project {
+				who = p.Owner
+			}
+		}
+	}
+	if who == "" || s.livePerson(ctx, who) != nil {
+		return ""
+	}
+	if _, err := s.Store.GetMember(ctx, row.Hub, who); err != nil {
+		return ""
+	}
+	return who
 }

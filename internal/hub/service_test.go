@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-git/go-git/v5"
+
 	"github.com/greevex/aixchange/internal/store"
 )
 
@@ -92,7 +94,7 @@ func (f *fakeAlerts) SendTo(ctx context.Context, handle, text string) error {
 }
 
 // Срок задачи: непонятный формат и срок у заметки — отказ R4; просроченная задача один раз попадает
-// в событие task.overdue и в сообщение автору; будущий срок не трогаем.
+// в событие task.overdue и в сообщения автору и адресату; будущий срок не трогаем.
 func TestOverdueTick(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -155,8 +157,75 @@ func TestOverdueTick(t *testing.T) {
 	if !found {
 		t.Fatal("нет события task.overdue")
 	}
-	if len(fa.msgs) != 1 || !strings.HasPrefix(fa.msgs[0], "alice: ") || !strings.Contains(fa.msgs[0], "Просроченная") || !strings.Contains(fa.msgs[0], "никто не взял") {
+	if len(fa.msgs) != 2 || !strings.HasPrefix(fa.msgs[0], "alice: ") || !strings.HasPrefix(fa.msgs[1], "bob: ") || !strings.Contains(fa.msgs[1], "Просроченная") || !strings.Contains(fa.msgs[1], "никто не взял") {
 		t.Fatalf("сообщения: %v", fa.msgs)
+	}
+}
+
+// О просроченной задаче узнаёт тот, за кем она: взявший, а если никто не взял — адресат, у задачи проекту — владелец
+// проекта. Ушедшему из хаба сообщение не приходит, одному человеку оно не приходит дважды.
+func TestOverdueHolder(t *testing.T) {
+	ctx := context.Background()
+	svc := newHubSvc(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []string{"bob", "carol", "gone"} {
+		must(svc.Register(ctx, h, h, h+"@x"))
+		must(svc.AddMember(ctx, "work", h, "member"))
+	}
+	alice := Identity{Handle: "alice", Kind: "web", Role: "owner"}
+	locked := func(f func(repo *git.Repository) error) {
+		t.Helper()
+		repo, err := svc.Open("work")
+		must(err)
+		unlock := svc.Lock("work")
+		defer unlock()
+		must(f(repo))
+	}
+	for name, owner := range map[string]string{"api": "carol", "old": "gone"} {
+		locked(func(repo *git.Repository) error {
+			_, err := svc.AddProject(ctx, "work", repo, alice, name, "", owner, "")
+			return err
+		})
+	}
+	for slug, to := range map[string]string{"person": "bob", "agent": "@api:bob", "project": "@api", "project-gone": "@old", "left": "gone", "self": "alice", "everyone": "all", "claimed": "@api"} {
+		locked(func(repo *git.Repository) error {
+			_, err := svc.Send(ctx, "work", repo, alice, SendRequest{To: to, Kind: "task", Slug: slug, Title: slug, Body: "текст", Due: "2020-01-01"})
+			return err
+		})
+	}
+	rows, err := svc.Store.ListMessages(ctx, "work", 50)
+	must(err)
+	for _, r := range rows {
+		if r.Title == "claimed" {
+			locked(func(repo *git.Repository) error {
+				_, err := svc.Move(ctx, "work", repo, Identity{Handle: "bob", Kind: "web", Role: "member"}, r.File, "claim", "api")
+				return err
+			})
+		}
+	}
+	must(svc.RemoveMember(ctx, "work", "gone"))
+	fa := &fakeAlerts{}
+	svc.Alerts = fa
+	if n := svc.OverdueTick(ctx, time.Now()); n != 8 {
+		t.Fatalf("просроченных: %d", n)
+	}
+	got := map[string][]string{}
+	for _, m := range fa.msgs {
+		who, text, _ := strings.Cut(m, ": ")
+		_, title, _ := strings.Cut(text, "«")
+		title, _, _ = strings.Cut(title, "»")
+		got[title] = append(got[title], who)
+	}
+	for title, want := range map[string]string{"person": "alice bob", "agent": "alice bob", "project": "alice carol",
+		"project-gone": "alice", "left": "alice", "self": "alice", "everyone": "alice", "claimed": "alice bob"} {
+		if strings.Join(got[title], " ") != want {
+			t.Errorf("%s: сообщили %v, ждали %s", title, got[title], want)
+		}
 	}
 }
 
