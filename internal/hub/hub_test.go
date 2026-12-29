@@ -560,6 +560,30 @@ func TestNormDue(t *testing.T) {
 	}
 }
 
+// Ключи GitHub, GitLab и Google: каждое семейство узнаётся, похожие слова, пути и ссылки — нет. Значения собраны из
+// частей, чтобы чужие сканеры не приняли тест за утечку.
+func TestScanSecretsProviders(t *testing.T) {
+	tail := strings.Repeat("aB3_", 6)
+	for _, p := range []string{"glpat", "gloas", "gldt", "glrt", "glrtr", "glcbt", "gljsrt", "glptt", "glft", "glimt", "glagent", "glwt", "glsoat", "glffct", "glhcat"} {
+		if got := ScanSecrets("токен: " + p + "-" + tail); got != "GitLab token" {
+			t.Errorf("%s-…: %q", p, got)
+		}
+	}
+	for body, want := range map[string]string{
+		"export GH=" + "github" + "_pat_" + tail + "_" + tail:     "GitHub token",
+		"ключ `" + "AI" + "za" + strings.Repeat("Sy9-x", 7) + "`": "Google API key",
+		"--registration-token " + "GR" + "1348941" + tail:         "GitLab token",
+		"токен выглядит как glpat-… или github_pat_…":             "",
+		"glpat-короткий и glft-short":                             "",
+		"см. docs/singlft-configuration-of-the-service.md":        "",
+		"AIza — начало ключа Google":                              "",
+	} {
+		if got := ScanSecrets(body); got != want {
+			t.Errorf("%q: %q, ждали %q", body, got, want)
+		}
+	}
+}
+
 // Свои секреты сервиса — токен устройства или бота и одноразовая ссылка входа — помечаются, как и чужие ключи.
 func TestScanSecretsOwn(t *testing.T) {
 	for body, want := range map[string]string{
